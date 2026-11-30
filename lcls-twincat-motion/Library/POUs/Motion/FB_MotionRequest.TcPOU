@@ -64,7 +64,17 @@ VAR CONSTANT
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[rtExec(CLK:=bExecute);
+      <ST><![CDATA[// Guard against an unbound VAR_IN_OUT reference from the caller
+IF NOT __ISVALIDREF(stMotionStage) THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.INVALID_REF;
+    sErrorMessage := 'Invalid VAR_IN_OUT reference supplied to FB_MotionRequest';
+    bBusy := FALSE;
+    bDone := FALSE;
+    RETURN;
+END_IF
+
+rtExec(CLK:=bExecute);
 ftExec(CLK:=bExecute);
 rtReset(CLK:=bReset);
 

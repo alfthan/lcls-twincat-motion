@@ -19,7 +19,11 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[
+      <ST><![CDATA[// Guard against unbound VAR_IN_OUT references from the caller
+IF NOT __ISVALIDREF(astMotionStage) OR NOT __ISVALIDREF(astPositionState) THEN
+    RETURN;
+END_IF
+
 FOR nIterMotors := 1 TO MotionConstants.MAX_STATE_MOTORS DO
     FOR nIterStates := 1 TO GeneralConstants.MAX_STATES DO
         afbStateInternal[nIterMotors][nIterStates](

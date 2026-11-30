@@ -53,7 +53,19 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[// Fist cycle setup
+      <ST><![CDATA[// Guard against unbound VAR_IN_OUT references from the caller
+IF NOT __ISVALIDREF(stMotionStage)
+    OR NOT __ISVALIDREF(stOut)
+    OR NOT __ISVALIDREF(stIn) THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.INVALID_REF;
+    sErrorMessage := 'Invalid VAR_IN_OUT reference supplied to FB_EpicsInOut';
+    bBusy := FALSE;
+    bDone := FALSE;
+    RETURN;
+END_IF
+
+// Fist cycle setup
 IF NOT bInit THEN
     stOut.sName := 'OUT';
     stIn.sName := 'IN';

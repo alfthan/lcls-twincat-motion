@@ -38,7 +38,13 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[
+      <ST><![CDATA[// Guard against unbound VAR_IN_OUT references from the caller
+IF NOT __ISVALIDREF(stMotionStage)
+    OR NOT __ISVALIDREF(stIn)
+    OR NOT __ISVALIDREF(stOut) THEN
+    RETURN;
+END_IF
+
 // Optional: default state names
 IF stIn.sName = '' THEN
     stIn.sName := 'IN';

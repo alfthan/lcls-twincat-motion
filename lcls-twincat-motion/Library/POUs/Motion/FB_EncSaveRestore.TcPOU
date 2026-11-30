@@ -29,7 +29,12 @@ VAR PERSISTENT
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[IF bEnable THEN
+      <ST><![CDATA[// Guard against an unbound VAR_IN_OUT reference from the caller
+IF NOT __ISVALIDREF(stMotionStage) THEN
+    RETURN;
+END_IF
+
+IF bEnable THEN
     // Trigger a load if anything was saved at all
     IF NOT bInit THEN
         bInit := TRUE;

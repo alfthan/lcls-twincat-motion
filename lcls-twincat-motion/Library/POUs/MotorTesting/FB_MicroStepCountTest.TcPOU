@@ -37,7 +37,16 @@ VAR
     fStepSum: LREAL;
 END_VAR]]></Declaration>
     <Implementation>
-      <ST><![CDATA[// Motion FB
+      <ST><![CDATA[// Guard against an unbound axis reference from the caller
+IF NOT __ISVALIDREF(Axis) THEN
+    nStepsCounted := 0;
+    nTheorySteps := 0;
+    fPercent := 0;
+    fEstMicroSize := 0;
+    RETURN;
+END_IF
+
+// Motion FB
 fbMoveRel(Axis:=Axis,
     Execute:=bDoMove,
     Distance:=fStepSize,

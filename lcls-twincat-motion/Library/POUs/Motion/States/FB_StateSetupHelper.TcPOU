@@ -85,7 +85,11 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[
+      <ST><![CDATA[// Guard against an unbound VAR_IN_OUT reference from the caller
+IF NOT __ISVALIDREF(stPositionState) THEN
+    RETURN;
+END_IF
+
 IF bSetDefault THEN
     bSetDefault := FALSE;
     bHasDefault := TRUE;

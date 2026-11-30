@@ -43,7 +43,19 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[Exec();]]></ST>
+      <ST><![CDATA[// Guard against unbound VAR_IN_OUT references from the caller
+IF NOT __ISVALIDREF(stMotionStage)
+    OR NOT __ISVALIDREF(arrStates)
+    OR NOT __ISVALIDREF(fbArbiter)
+    OR NOT __ISVALIDREF(fbFFHWO) THEN
+    bTransitionAuthorized := FALSE;
+    bForwardAuthorized := FALSE;
+    bBackwardAuthorized := FALSE;
+    bArbiterTimeout := FALSE;
+    RETURN;
+END_IF
+
+Exec();]]></ST>
     </Implementation>
     <Action Name="AssertHere" Id="{7db9507d-999c-01b2-1227-c24720a7882a}">
       <Implementation>

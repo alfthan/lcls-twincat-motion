@@ -52,6 +52,18 @@ VAR
 END_VAR]]></Declaration>
     <Implementation>
       <ST><![CDATA[
+// Guard against unbound VAR_IN_OUT references from the caller
+IF NOT __ISVALIDREF(stMotionStage)
+    OR NOT __ISVALIDREF(astPositionState)
+    OR NOT __ISVALIDREF(fbFFHWO) THEN
+    // Do not enable the axis or permit motion on an invalid reference
+    bEnabled := FALSE;
+    bForwardEnabled := FALSE;
+    bBackwardEnabled := FALSE;
+    bValidGoal := FALSE;
+    RETURN;
+END_IF
+
 GetBounds();
 SetEnables();
 ApplyEnables();

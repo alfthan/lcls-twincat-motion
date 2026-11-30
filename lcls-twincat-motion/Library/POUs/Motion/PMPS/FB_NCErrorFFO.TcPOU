@@ -59,7 +59,15 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[IF NOT bInit THEN
+      <ST><![CDATA[// Guard against unbound VAR_IN_OUT references from the caller
+IF NOT __ISVALIDREF(stMotionStage) OR NOT __ISVALIDREF(fbFFHWO) THEN
+    // Cannot read the stage or trip the FFO: report no trip and do nothing else
+    bTripped := FALSE;
+    nErrorTypeCode := 0;
+    RETURN;
+END_IF
+
+IF NOT bInit THEN
     fbFF.i_Desc := sDesc;
     IF LEN(stMotionStage.sName) > 0 THEN
         fbFF.i_DevName := stMotionStage.sName;
