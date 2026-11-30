@@ -1,0 +1,550 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_MotionRequest_Test" Id="{349e799d-4452-4520-8d72-6bfaccf9bae0}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_MotionRequest_Test EXTENDS TcUnit.FB_TestSuite
+(*
+    Test that FB_MotionRequest validates the requested setpoints before it
+    commands a move.
+
+    A request that stays inside the axis limits configured for stMotionStage is
+    commanded as before. A request outside of them is rejected: no setpoint is
+    written to the stage, no move is started, and the rejection is latched until
+    the function block is reset.
+
+    Each test runs inside a single PLC cycle: FB_MotionRequest is called several
+    times in a row to step it through the states that it would normally need one
+    cycle each to walk through before it reaches START_MOVE. The stage under test
+    is not driven by an FB_MotionStage here, so bBusy stays FALSE and a validated
+    request is seen to be commanded but never completes. Every test ends with a
+    reset, which returns the function block to its idle state.
+*)
+VAR
+    // Stage under test, its simulated numerical controller limits are filled in by InitLimits
+    stMotionStage: ST_MotionStage;
+    // The function block under test
+    fbMotionRequest: FB_MotionRequest;
+    // Position already written to the stage, a rejected request must not change it
+    fSentinel: LREAL := 1234.5;
+    // Setpoints requested from the function block in the current test
+    fPos: LREAL;
+    fVel: LREAL;
+    fAcc: LREAL;
+    fDec: LREAL;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// Configure the axis limits that FB_MotionRequest has to validate against
+InitLimits();
+
+// A request inside all of the limits is still commanded as before
+TestAcceptGoodMove();
+// Positions outside the enabled soft limits are rejected
+TestRejectPositionAboveUpperLimit();
+TestRejectPositionBelowLowerLimit();
+// Speeds and dynamics above the configured maxima are rejected
+TestRejectVelocityAboveMax();
+TestRejectAccelerationAboveMax();
+TestRejectDecelerationAboveMax();
+// A speed that is not a positive number can never be commanded
+TestRejectNonPositiveVelocity();
+// A rejection must stay latched until the function block is reset
+TestRejectLatchesUntilReset();
+// An axis without configured parameters has nothing to validate against
+TestAcceptWithoutConfiguredLimits();]]></ST>
+    </Implementation>
+    <Method Name="InitLimits" Id="{d25de9d5-2713-4b5f-97cd-8bc105781212}">
+      <Declaration><![CDATA[METHOD PRIVATE InitLimits
+(*
+    Set the axis limits of the stage under test: this is what the function block
+    compares every requested setpoint against.
+
+    The soft ends are enabled (bit 0 of the control words) so that a position
+    outside of them has to be rejected, the same way a caller typo beyond the
+    axis soft limits would be.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[stMotionStage.bAxisParamsInit := TRUE;
+stMotionStage.bBusy := FALSE;
+
+// Soft limits the axis may not be commanded outside of
+stMotionStage.stAxisParametersExposed.fEncSoftEndMin := -50;
+stMotionStage.stAxisParametersExposed.fEncSoftEndMax := 50;
+stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMinControl := 1;
+stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMaxControl := 1;
+
+// Maximum dynamics of the axis
+stMotionStage.stAxisParametersExposed.fVeloMaximum := 10;
+stMotionStage.stAxisParametersExposed.fAccelerationMax := 100;
+stMotionStage.stAxisParametersExposed.fDecelerationMax := 100;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="SetGoodSetpoints" Id="{52efa0ec-bbf4-42b4-a089-c72073e8b6b0}">
+      <Declaration><![CDATA[METHOD PRIVATE SetGoodSetpoints
+(*
+    Fill in a request that passes every limit check of the function block.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fPos := 25;
+fVel := 5;
+fAcc := 50;
+fDec := 50;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="CallFb" Id="{7f4c7eb7-df8d-4dc2-b93e-7a2777cbd03d}">
+      <Declaration><![CDATA[METHOD PRIVATE CallFb
+(*
+    Run one cycle of the function block with the setpoints of the current test.
+*)
+VAR_INPUT
+    // Value of the bExecute input for this cycle
+    bExecute: BOOL;
+    // Value of the bReset input for this cycle
+    bReset: BOOL;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[fbMotionRequest(
+    stMotionStage:=stMotionStage,
+    bExecute:=bExecute,
+    bReset:=bReset,
+    enumMotionRequest:=E_MotionRequest.WAIT,
+    fPos:=fPos,
+    fVel:=fVel,
+    fAcc:=fAcc,
+    fDec:=fDec);]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="ResetFb" Id="{03a13ca9-9336-4474-9c57-ffb006e8ed17}">
+      <Declaration><![CDATA[METHOD PRIVATE ResetFb
+(*
+    Leave the function block idle and without a latched error, so that the next
+    request of the test is a fresh rising edge on bExecute.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[// Drop bExecute first, so the bReset pulse below is a rising edge
+CallFb(bExecute:=FALSE, bReset:=FALSE);
+CallFb(bExecute:=FALSE, bReset:=TRUE);
+// The call after the pulse runs INIT, which clears the error outputs
+CallFb(bExecute:=FALSE, bReset:=FALSE);
+
+// Stop asking the stage for a reset, we never run an FB_MotionStage here
+stMotionStage.bReset := FALSE;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="RequestMove" Id="{33e05332-f73f-4646-967e-091e06b79748}">
+      <Declaration><![CDATA[METHOD PRIVATE RequestMove
+(*
+    Step the function block through WAIT_EXEC, PICK_REQUEST and START_MOVE so
+    that the setpoint check of the current request runs inside this cycle.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[// Hold bExecute low once so that the pulse below is a real rising edge
+CallFb(bExecute:=FALSE, bReset:=FALSE);
+// Rising edge, WAIT_EXEC picks up the request
+CallFb(bExecute:=TRUE, bReset:=FALSE);
+// PICK_REQUEST, nothing else is moving so the request goes straight through
+CallFb(bExecute:=TRUE, bReset:=FALSE);
+// START_MOVE, the setpoints are validated here
+CallFb(bExecute:=TRUE, bReset:=FALSE);]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestAcceptGoodMove" Id="{aed42ca9-4790-4775-9f9d-69376e16ea46}">
+      <Declaration><![CDATA[METHOD PRIVATE TestAcceptGoodMove
+(*
+    A request inside the configured limits must be commanded to the hardware.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestAcceptGoodMove');
+
+SetGoodSetpoints();
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertFalse(
+    Condition:=fbMotionRequest.bError,
+    Message:=CONCAT('A valid move was rejected: ', fbMotionRequest.sErrorMessage),
+);
+AssertTrue(
+    Condition:=stMotionStage.bExecute,
+    Message:='A valid move was not commanded',
+);
+AssertEquals_LREAL(
+    Expected:=fPos,
+    Actual:=stMotionStage.fPosition,
+    Delta:=0.001,
+    Message:='The requested position did not reach the stage',
+);
+AssertEquals_LREAL(
+    Expected:=fVel,
+    Actual:=stMotionStage.fVelocity,
+    Delta:=0.001,
+    Message:='The requested velocity did not reach the stage',
+);
+AssertEquals_LREAL(
+    Expected:=fAcc,
+    Actual:=stMotionStage.fAcceleration,
+    Delta:=0.001,
+    Message:='The requested acceleration did not reach the stage',
+);
+AssertEquals_LREAL(
+    Expected:=fDec,
+    Actual:=stMotionStage.fDeceleration,
+    Delta:=0.001,
+    Message:='The requested deceleration did not reach the stage',
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectPositionAboveUpperLimit" Id="{f0b2890e-e580-4c0f-94d2-01771efcb828}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectPositionAboveUpperLimit
+(*
+    A requested position beyond the configured upper soft limit must be rejected
+    instead of being commanded.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectPositionAboveUpperLimit');
+
+SetGoodSetpoints();
+fPos := stMotionStage.stAxisParametersExposed.fEncSoftEndMax + 500;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='A position above the upper soft limit was not rejected',
+);
+AssertEquals_UDINT(
+    Expected:=TO_UDINT(E_LCLSMotionError.SETPOINT_REJECTED),
+    Actual:=fbMotionRequest.nErrorId,
+    Message:='The rejection did not use the setpoint rejected error code',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='A rejected position still started a move',
+);
+AssertEquals_LREAL(
+    Expected:=fSentinel,
+    Actual:=stMotionStage.fPosition,
+    Delta:=0.001,
+    Message:='A rejected position was written to the stage',
+);
+AssertTrue(
+    Condition:=FIND(fbMotionRequest.sErrorMessage, 'upper limit') > 0,
+    Message:=CONCAT('The error message does not name the limit: ', fbMotionRequest.sErrorMessage),
+);
+AssertFalse(
+    Condition:=fbMotionRequest.bBusy,
+    Message:='A rejected request must not report busy',
+);
+AssertFalse(
+    Condition:=fbMotionRequest.bDone,
+    Message:='A rejected request must not report done',
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectPositionBelowLowerLimit" Id="{d67fad5e-1f7f-411b-a9c5-a314d606329a}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectPositionBelowLowerLimit
+(*
+    A requested position beyond the configured lower soft limit must be rejected
+    instead of being commanded.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectPositionBelowLowerLimit');
+
+SetGoodSetpoints();
+fPos := stMotionStage.stAxisParametersExposed.fEncSoftEndMin - 500;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='A position below the lower soft limit was not rejected',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='A rejected position still started a move',
+);
+AssertEquals_LREAL(
+    Expected:=fSentinel,
+    Actual:=stMotionStage.fPosition,
+    Delta:=0.001,
+    Message:='A rejected position was written to the stage',
+);
+AssertTrue(
+    Condition:=FIND(fbMotionRequest.sErrorMessage, 'lower limit') > 0,
+    Message:=CONCAT('The error message does not name the limit: ', fbMotionRequest.sErrorMessage),
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectVelocityAboveMax" Id="{e22fe298-8c0a-437b-9d0a-5e8f5520a516}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectVelocityAboveMax
+(*
+    A requested velocity above the configured maximum must be rejected instead of
+    being commanded.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectVelocityAboveMax');
+
+SetGoodSetpoints();
+fVel := stMotionStage.stAxisParametersExposed.fVeloMaximum + 5;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='A velocity above the maximum was not rejected',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='A rejected velocity still started a move',
+);
+AssertEquals_LREAL(
+    Expected:=fSentinel,
+    Actual:=stMotionStage.fPosition,
+    Delta:=0.001,
+    Message:='A rejected request was written to the stage',
+);
+AssertTrue(
+    Condition:=FIND(fbMotionRequest.sErrorMessage, 'velocity above') > 0,
+    Message:=CONCAT('The error message does not name the limit: ', fbMotionRequest.sErrorMessage),
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectAccelerationAboveMax" Id="{c06f3a21-e12f-40eb-bffb-2edb75aeb56c}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectAccelerationAboveMax
+(*
+    A requested acceleration above the configured maximum must be rejected
+    instead of being commanded.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectAccelerationAboveMax');
+
+SetGoodSetpoints();
+fAcc := stMotionStage.stAxisParametersExposed.fAccelerationMax + 50;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='An acceleration above the maximum was not rejected',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='A rejected acceleration still started a move',
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectDecelerationAboveMax" Id="{b54b2748-8366-4d0e-ad9e-dc81a202b7a4}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectDecelerationAboveMax
+(*
+    A requested deceleration above the configured maximum must be rejected
+    instead of being commanded.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectDecelerationAboveMax');
+
+SetGoodSetpoints();
+fDec := stMotionStage.stAxisParametersExposed.fDecelerationMax + 50;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='A deceleration above the maximum was not rejected',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='A rejected deceleration still started a move',
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectNonPositiveVelocity" Id="{720b04c5-184c-4bfc-8f2a-ecd3988e78f4}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectNonPositiveVelocity
+(*
+    A requested velocity of zero cannot describe a move and must be rejected
+    instead of being commanded.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectNonPositiveVelocity');
+
+SetGoodSetpoints();
+fVel := 0;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='A zero velocity was not rejected',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='A zero velocity still started a move',
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectLatchesUntilReset" Id="{2954ddf8-b4e7-4d23-9c83-2f0bba87521c}">
+      <Declaration><![CDATA[METHOD PRIVATE TestRejectLatchesUntilReset
+(*
+    A rejection must stay latched while the caller keeps the request asserted,
+    and must be cleared by a reset.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectLatchesUntilReset');
+
+SetGoodSetpoints();
+fPos := stMotionStage.stAxisParametersExposed.fEncSoftEndMax + 500;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='The out of range request was not rejected',
+);
+
+// Holding the request must not clear the rejection, and must not start a move
+CallFb(bExecute:=TRUE, bReset:=FALSE);
+CallFb(bExecute:=TRUE, bReset:=FALSE);
+
+AssertTrue(
+    Condition:=fbMotionRequest.bError,
+    Message:='The rejection was lost while the request was held',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='The rejected request started a move on a later cycle',
+);
+
+// A reset clears the error, but must not start the move either
+ResetFb();
+
+AssertFalse(
+    Condition:=fbMotionRequest.bError,
+    Message:='The rejection was not cleared by bReset',
+);
+AssertFalse(
+    Condition:=stMotionStage.bExecute,
+    Message:='Resetting a rejected request started a move',
+);
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestAcceptWithoutConfiguredLimits" Id="{9b6a2f22-4ba9-4d1f-8f1c-5f2a5f4c37cd}">
+      <Declaration><![CDATA[METHOD PRIVATE TestAcceptWithoutConfiguredLimits
+(*
+    An axis whose parameters have not been read from the numerical controller
+    yet reports zero limits. There is nothing to compare a request against, so
+    the function block must command it as before instead of rejecting every move.
+*)
+VAR
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestAcceptWithoutConfiguredLimits');
+
+// Simulate a stage whose NC parameters have not been read yet
+stMotionStage.bAxisParamsInit := FALSE;
+stMotionStage.stAxisParametersExposed.fEncSoftEndMin := 0;
+stMotionStage.stAxisParametersExposed.fEncSoftEndMax := 0;
+stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMinControl := 0;
+stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMaxControl := 0;
+stMotionStage.stAxisParametersExposed.fVeloMaximum := 0;
+stMotionStage.stAxisParametersExposed.fAccelerationMax := 0;
+stMotionStage.stAxisParametersExposed.fDecelerationMax := 0;
+
+fPos := 5000;
+fVel := 5000;
+fAcc := 0;
+fDec := 0;
+stMotionStage.bExecute := FALSE;
+stMotionStage.fPosition := fSentinel;
+ResetFb();
+
+RequestMove();
+
+AssertFalse(
+    Condition:=fbMotionRequest.bError,
+    Message:=CONCAT('A request was rejected without configured limits: ', fbMotionRequest.sErrorMessage),
+);
+AssertTrue(
+    Condition:=stMotionStage.bExecute,
+    Message:='A request without configured limits was not commanded',
+);
+AssertEquals_LREAL(
+    Expected:=fPos,
+    Actual:=stMotionStage.fPosition,
+    Delta:=0.001,
+    Message:='The requested position did not reach the stage',
+);
+
+ResetFb();
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

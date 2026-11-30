@@ -7,6 +7,25 @@
     This exists to manage situations where different bits of code may need to move the same motor.
     With just the ST_MotionStage/FB_MotionStage setup it is possible for two function blocks to
     fight with and interfere with each other and with the EPICS commands.
+
+    Objectives:
+    - Command an absolute move on stMotionStage for the requested fPos, fVel, fAcc
+      and fDec, waiting for or interrupting a move that is already in progress.
+    - Validate those setpoints against the axis limits configured in the numerical
+      controller before anything is written to the hardware, so that an
+      out-of-range request (for example a typo in a caller's setpoint) is rejected
+      instead of being passed on to the motion device.
+
+    Usage:
+    - Set the setpoints, then pulse bExecute to start the move; drop bExecute to
+      stop it.
+    - A rejected setpoint is latched on bError with nErrorId =
+      E_LCLSMotionError.SETPOINT_REJECTED and the reason in sErrorMessage. It is
+      cleared by a rising edge on bReset, like any other error.
+
+    History:
+    - 2026-11-30: validate the requested setpoints against the configured axis
+      limits in START_MOVE before commanding hardware (audit finding #179).
 *)
 VAR_IN_OUT
     // Motor to move
@@ -48,6 +67,10 @@ VAR
     nState: UINT := 0;
     bMyMove: BOOL;
     bCausedError: BOOL;
+    // Latched: the most recent request was outside the configured axis limits
+    bSetpointRejected: BOOL;
+    // Message that explains why the requested setpoints were rejected
+    sSetpointError: STRING;
 END_VAR
 // Define local constants for our state machine states
 VAR CONSTANT
@@ -72,6 +95,9 @@ rtReset(CLK:=bReset);
 IF rtReset.Q THEN
     nState := INIT;
     stMotionStage.bReset := TRUE;
+    // A rejected setpoint is an error too, so reset clears it
+    bSetpointRejected := FALSE;
+    sSetpointError := '';
 END_IF
 IF rtExec.Q OR ftExec.Q THEN
     bDone := FALSE;
@@ -123,14 +149,31 @@ CASE nState OF
         END_IF
     // Set the correct values on ST_MotionStage to start a new absolute move
     START_MOVE:
-        bMyMove := TRUE;
-        stMotionStage.bExecute := TRUE;
-        stMotionStage.nCommand := E_EpicsMotorCmd.MOVE_ABSOLUTE;
-        stMotionStage.fPosition := fPos;
-        stMotionStage.fVelocity := fVel;
-        stMotionStage.fAcceleration := fAcc;
-        stMotionStage.fDeceleration := fDec;
-        nState := WAIT_MY_MOVE;
+        // Check the requested setpoints against the configured axis limits before
+        // anything is written to the hardware
+        IF ValidateSetpoints() THEN
+            // A validated request is a known-safe state to clear an older rejection
+            bSetpointRejected := FALSE;
+            sSetpointError := '';
+            // Every setpoint below has been validated against the configured limits
+            bMyMove := TRUE;
+            stMotionStage.bExecute := TRUE;
+            stMotionStage.nCommand := E_EpicsMotorCmd.MOVE_ABSOLUTE;
+            stMotionStage.fPosition := fPos;
+            stMotionStage.fVelocity := fVel;
+            stMotionStage.fAcceleration := fAcc;
+            stMotionStage.fDeceleration := fDec;
+            nState := WAIT_MY_MOVE;
+        ELSE
+            // Refuse the request: the move was never started and no setpoint was
+            // written, so this FB does not own any motion. The rejection is
+            // latched until bReset, like a motor fault.
+            bMyMove := FALSE;
+            bSetpointRejected := TRUE;
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.SETPOINT_REJECTED;
+            nState := ERROR;
+        END_IF
     // Watch our ongoing move, look for the move to end or requests to stop the move from this FB
     WAIT_MY_MOVE:
         ftBusy(CLK:=stMotionStage.bBusy);
@@ -163,7 +206,12 @@ IF bMyMove AND stMotionStage.bError THEN
     nErrorId := stMotionStage.nErrorId;
     bCausedError := TRUE;
 END_IF
-sErrorMessage := F_MotionErrorCodeLookup(nErrorId := nErrorId);
+// A rejected setpoint is reported with the detail of which limit it broke
+IF bSetpointRejected THEN
+    sErrorMessage := sSetpointError;
+ELSE
+    sErrorMessage := F_MotionErrorCodeLookup(nErrorId := nErrorId);
+END_IF
 
 CASE nState OF
 INIT, WAIT_EXEC, ERROR:
@@ -172,5 +220,82 @@ ELSE
     bBusy := TRUE;
 END_CASE]]></ST>
     </Implementation>
+    <Method Name="ValidateSetpoints" Id="{86bb4c85-8618-4cdf-b60a-3723edf36a09}">
+      <Declaration><![CDATA[METHOD PRIVATE ValidateSetpoints : BOOL
+(*
+    Check the requested setpoints (fPos, fVel, fAcc, fDec) against the limits
+    that are configured for the axis in stMotionStage.
+
+    Returns TRUE if the request may be commanded. Returns FALSE and fills in
+    sSetpointError if the position is outside the enabled axis soft limits or if
+    the velocity, acceleration or deceleration is not a usable positive number or
+    exceeds the configured maximum.
+
+    A limit that is not configured is not checked, because there is nothing to
+    compare the request against: a soft end whose control bit is not set, and a
+    maximum that reads zero because the numerical controller parameters have not
+    been read yet (bAxisParamsInit is FALSE).
+*)
+VAR
+    // Axis limits we validate against, for brevity below
+    stLimits: ST_AxisParameterSetExposed;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[ValidateSetpoints := FALSE;
+stLimits := stMotionStage.stAxisParametersExposed;
+
+// A position that is not a number can never be commanded. Written as a negated
+// comparison because a NaN is not equal to anything, itself included.
+IF NOT (fPos = fPos) THEN
+    sSetpointError := 'Rejected move: requested position is not a number';
+    RETURN;
+END_IF
+
+// A speed of zero or less can never be a valid move command. Written as a
+// negated comparison so that a NaN velocity is rejected as well.
+IF NOT (fVel > 0) THEN
+    sSetpointError := 'Rejected move: requested velocity is not a positive number';
+    RETURN;
+END_IF
+
+// Acceleration and deceleration are optional, zero means the axis default
+IF fAcc <> 0 AND NOT (fAcc > 0) THEN
+    sSetpointError := 'Rejected move: requested acceleration is not a positive number';
+    RETURN;
+END_IF
+IF fDec <> 0 AND NOT (fDec > 0) THEN
+    sSetpointError := 'Rejected move: requested deceleration is not a positive number';
+    RETURN;
+END_IF
+
+// The requested speed and dynamics must stay within the configured maxima
+IF stLimits.fVeloMaximum > 0 AND NOT (fVel <= stLimits.fVeloMaximum) THEN
+    sSetpointError := CONCAT('Rejected move: velocity above configured maximum ', LREAL_TO_STRING(stLimits.fVeloMaximum));
+    RETURN;
+END_IF
+IF stLimits.fAccelerationMax > 0 AND fAcc <> 0 AND NOT (fAcc <= stLimits.fAccelerationMax) THEN
+    sSetpointError := CONCAT('Rejected move: acceleration above configured maximum ', LREAL_TO_STRING(stLimits.fAccelerationMax));
+    RETURN;
+END_IF
+IF stLimits.fDecelerationMax > 0 AND fDec <> 0 AND NOT (fDec <= stLimits.fDecelerationMax) THEN
+    sSetpointError := CONCAT('Rejected move: deceleration above configured maximum ', LREAL_TO_STRING(stLimits.fDecelerationMax));
+    RETURN;
+END_IF
+
+// The requested position must stay inside the enabled axis soft limits, which is
+// also where the physical span of the stage ends
+IF stLimits.bEncEnableSoftEndMinControl.0 AND NOT (fPos >= stLimits.fEncSoftEndMin) THEN
+    sSetpointError := CONCAT('Rejected move: position below configured lower limit ', LREAL_TO_STRING(stLimits.fEncSoftEndMin));
+    RETURN;
+END_IF
+IF stLimits.bEncEnableSoftEndMaxControl.0 AND NOT (fPos <= stLimits.fEncSoftEndMax) THEN
+    sSetpointError := CONCAT('Rejected move: position above configured upper limit ', LREAL_TO_STRING(stLimits.fEncSoftEndMax));
+    RETURN;
+END_IF
+
+sSetpointError := '';
+ValidateSetpoints := TRUE;]]></ST>
+      </Implementation>
+    </Method>
   </POU>
 </TcPlcObject>
