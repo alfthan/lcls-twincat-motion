@@ -4,11 +4,30 @@
     <Declaration><![CDATA[{attribute 'obsolete' := 'No longer any reason to use this, all state classes can have unit tests.'}
 FUNCTION_BLOCK FB_PositionStatePMPS_Test EXTENDS FB_PositionStatePMPS_Base
 (*
-    Implement position state pmps with no FFO and auto-accept transition after 3s
-    Use for offline testing of everything except the explicit interface
+    Purpose:
+        Offline test double for FB_PositionStatePMPS. Supplies the PMPS state
+        hooks (BPTM transition assertion and FFO) without an arbiter PLC, so the
+        position state machine can be exercised in unit tests.
+
+    Usage:
+        Instantiate as fbStatePMPS inside an FB_PositionStateBase_WithPMPS_Test
+        wrapper pointed at a simulated ST_MotionStage. Use for offline testing
+        only: transitions are authorized on a timer, not by a real beam permit.
+
+    Objectives:
+        - Let every position state test run without an arbiter/BPTM/FFO setup.
+        - Stand in for the BPTM by authorizing a transition after a fixed delay
+          once the stage is executing, so state sequences can progress.
+        - Intentionally do no FFO work: an offline test cannot observe it, so
+          HandleFFO is a no-op.
+
+    History:
+        2023-03-15 - Zachary Lentz: block added as the offline PMPS test double.
+        2026-11-30 - Lasse Numminen: completed the header (objectives, history)
+                     and annotated the timer declaration per the header rule.
 *)
 VAR
-    tonReq: TON;
+    tonReq: TON; // 3s delay used to fake transition authorization
 END_VAR
 ]]></Declaration>
     <Implementation>
