@@ -155,6 +155,9 @@
     <Compile Include="DUTs\DS402\ST_MCS2ChanParameter.TcDUT">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="DUTs\DS402\ST_MCS2ParamWriterInterface.TcDUT">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="DUTs\E_EpicsHomeCmd.TcDUT">
       <SubType>Code</SubType>
     </Compile>
