@@ -15,6 +15,24 @@ VAR_GLOBAL CONSTANT
     If you are not sure how many motors are used per state block, check MOTION_GVL.nMaxStateMotorCount
     *)
     MAX_STATE_MOTORS: UINT := 3;
+
+    (*
+    Supervision deadlines for waits on motion.
+
+    Every wait for a motion completion is bounded by one of these. On expiry the
+    wait is counted as failed: the block raises a latched fault and clears the
+    pending command instead of staying busy forever. The values are deliberately
+    generous- they exist to catch a stuck axis, a lost reply or a missing
+    TargetReached/Done, not to police a slow move.
+    *)
+    // Deadline for a commanded move to finish / the axis to stop being busy
+    MOVE_TIMEOUT: TIME := T#300S;
+    // Deadline for an MCS2 open-loop referencing (homing) run against an end stop
+    HOME_TIMEOUT: TIME := T#120S;
+    // Deadline for an MCS2 open-loop calibration run
+    CALIBRATE_TIMEOUT: TIME := T#120S;
+    // Deadline for an MC_SetPosition handshake to complete
+    SET_POSITION_TIMEOUT: TIME := T#10S;
 END_VAR]]></Declaration>
   </GVL>
 </TcPlcObject>

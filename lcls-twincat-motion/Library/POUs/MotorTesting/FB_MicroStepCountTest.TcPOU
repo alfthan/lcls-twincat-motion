@@ -1,7 +1,18 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MicroStepCountTest" Id="{b953130d-6adb-468e-991b-b389a0e4364b}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_MicroStepCountTest
+    <Declaration><![CDATA[(*
+    Step-and-count test for a micro-stepping drive.
+
+    Runs nSteps relative moves of fStepSize and counts how many of them moved the
+    axis by more than half a micro-step, so the caller can compare the measured
+    micro-step size against the configured one.
+
+    Every commanded step move is supervised: a move that does not report Done
+    within tMoveTimeout is counted as failed, the pending move command is dropped
+    and a latched error is reported, instead of waiting on the move forever.
+*)
+FUNCTION_BLOCK FB_MicroStepCountTest
 VAR_INPUT
     bExecute: BOOL;
     fStepSize: LREAL;
@@ -9,6 +20,8 @@ VAR_INPUT
     fMicroStep: LREAL;
     fVelocity: LREAL;
     tSettleTime: TIME;
+    // How long a single commanded step move may take before it is counted as failed
+    tMoveTimeout: TIME := MotionConstants.MOVE_TIMEOUT;
 END_VAR
 VAR_IN_OUT
     Axis: AXIS_REF;
@@ -18,10 +31,19 @@ VAR_OUTPUT
     nTheorySteps: UINT;
     fPercent: LREAL;
     fEstMicroSize: LREAL;
+    // Latched fault: TRUE if a commanded step move did not complete in tMoveTimeout.
+    // Cleared on the falling edge of bExecute, which acknowledges the fault.
+    bError: BOOL;
+    // Error code matching bError
+    nErrorId: UDINT;
+    // Diagnostic text matching bError
+    sErrorMessage: STRING;
 END_VAR
 VAR
     fbMoveRel: MC_MoveRelative;
     fbSettleTimer: TON;
+    // Per-move supervision: bounds the wait for fbMoveRel.Done
+    tonMoveTimeout: TON;
     bDoMove: BOOL;
     nStepCounter: UINT;
 
@@ -37,9 +59,20 @@ VAR
     fStepSum: LREAL;
 END_VAR]]></Declaration>
     <Implementation>
-      <ST><![CDATA[// Motion FB
+      <ST><![CDATA[// Per-move supervision: the step currently commanded must report Done within
+// tMoveTimeout, otherwise it is counted as failed.
+tonMoveTimeout(IN:=bDoMove AND NOT fbMoveRel.Done,
+    PT:=tMoveTimeout);
+IF tonMoveTimeout.Q THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+    // Drop the pending move command so the axis stops chasing it
+    bDoMove := FALSE;
+END_IF
+
+// Motion FB
 fbMoveRel(Axis:=Axis,
-    Execute:=bDoMove,
+    Execute:=bDoMove AND NOT bError,
     Distance:=fStepSize,
     Velocity:=fVelocity);
 
@@ -48,7 +81,7 @@ fbSettleTimer(IN:=fbMoveRel.Done,
     PT:=tSettleTime);
 
 // Re-enable the move for next cycle
-bDoMove := bExecute AND nStepCounter < nSteps;
+bDoMove := bExecute AND NOT bError AND nStepCounter < nSteps;
 
 // Calculate rolling average
 arrPosBuffer[nArrIndex] := Axis.NcToPlc.ActPos;
@@ -63,7 +96,12 @@ nArrIndex := (nArrIndex + 1) MOD 100;
 IF NOT bExecute THEN
     fStartPos := fAvgPos;
     fPrevPos := fAvgPos;
+    // Dropping bExecute acknowledges the latched move fault
+    bError := FALSE;
+    nErrorId := 0;
 END_IF
+
+sErrorMessage := F_MotionErrorCodeLookup(nErrorId := nErrorId);
 
 // Check results
 IF fbSettleTimer.Q THEN

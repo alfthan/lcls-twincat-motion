@@ -27,6 +27,9 @@ VAR_INPUT
     fAcc: LREAL;
     // Optional deceleration
     fDec: LREAL;
+    // How long a busy wait (our move or another block's move) may last before the
+    // request is counted as failed and this FB latches an error
+    tMoveTimeout: TIME := MotionConstants.MOVE_TIMEOUT;
 END_VAR
 VAR_OUTPUT
     // True if in error state
@@ -48,6 +51,10 @@ VAR
     nState: UINT := 0;
     bMyMove: BOOL;
     bCausedError: BOOL;
+    // TRUE while we are in one of the states that wait on the axis
+    bInBusyWait: BOOL;
+    // Per-wait supervision timer, shared by all of the busy-wait states
+    tonWait: TON;
 END_VAR
 // Define local constants for our state machine states
 VAR CONSTANT
@@ -111,14 +118,24 @@ CASE nState OF
         END_IF
     // Watch the other move, then see if it's our turn
     WAIT_OTHER_MOVE:
-        IF NOT stMotionStage.bBusy THEN
+        IF tonWait.Q THEN
+            // The other move never finished: count our request as failed
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+            nState := ERROR;
+        ELSIF NOT stMotionStage.bBusy THEN
             // Try to pick request again next cycle once the move is over
             nState := PICK_REQUEST;
         END_IF
     // Interrupt the other move, then go to start ours
     STOP_OTHER_MOVE:
         stMotionStage.bExecute := FALSE;
-        IF NOT stMotionStage.bBusy THEN
+        IF tonWait.Q THEN
+            // The interrupted move never dropped busy: count our request as failed
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+            nState := ERROR;
+        ELSIF NOT stMotionStage.bBusy THEN
             nState := START_MOVE;
         END_IF
     // Set the correct values on ST_MotionStage to start a new absolute move
@@ -134,7 +151,14 @@ CASE nState OF
     // Watch our ongoing move, look for the move to end or requests to stop the move from this FB
     WAIT_MY_MOVE:
         ftBusy(CLK:=stMotionStage.bBusy);
-        IF ftBusy.Q THEN
+        IF tonWait.Q THEN
+            // Our move never finished: count the request as failed and drop the
+            // pending move command so the axis stops chasing it
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+            stMotionStage.bExecute := FALSE;
+            nState := ERROR;
+        ELSIF ftBusy.Q THEN
             nState := DONE_MOVING;
         END_IF
         // Implement stop on falling trigger
@@ -144,7 +168,12 @@ CASE nState OF
     // Request a stop and wait for it to happen
     STOP_MY_MOVE:
         stMotionStage.bExecute := FALSE;
-        IF NOT stMotionStage.bBusy THEN
+        IF tonWait.Q THEN
+            // The stop never completed: count the request as failed
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+            nState := ERROR;
+        ELSIF NOT stMotionStage.bBusy THEN
             nState := DONE_MOVING;
         END_IF
     // Pick out the bDone state and return to waiting
@@ -155,6 +184,15 @@ CASE nState OF
     ERROR:
         bMyMove := FALSE;
 END_CASE
+
+// Per-wait supervision: a single timer, armed while we sit in any wait for the
+// axis to finish and reset on exit (its input is FALSE in every other state).
+// Expiry is handled inside the waiting states above.
+bInBusyWait := nState = WAIT_OTHER_MOVE
+            OR nState = STOP_OTHER_MOVE
+            OR nState = WAIT_MY_MOVE
+            OR nState = STOP_MY_MOVE;
+tonWait(IN := bInBusyWait, PT := tMoveTimeout);
 
 // Transition to the ERROR state if applicable
 IF bMyMove AND stMotionStage.bError THEN

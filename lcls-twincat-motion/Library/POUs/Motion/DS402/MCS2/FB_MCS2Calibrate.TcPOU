@@ -4,6 +4,8 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Calibrate
 VAR_INPUT
     bExecute : BOOL;
+    // Supervision deadline for the drive-side calibration run (TargetReached/Bit12)
+    tCalibrateTimeout : TIME := MotionConstants.CALIBRATE_TIMEOUT;
 END_VAR
 VAR_IN_OUT
     stDS402Drive         : ST_DS402Drive;
@@ -23,6 +25,9 @@ VAR
     bHalt : BOOL;
     {attribute 'hide'}
     tonSettlingTime     : TON;
+    // Per-wait supervision: bounds the drive-side calibration run
+    {attribute 'hide'}
+    tonCalibrateTimeout : TON;
     {attribute 'hide'}
     rtCalibrateMove: R_TRIG;
 END_VAR
@@ -62,6 +67,16 @@ CASE eStepState OF
         IF bHalt OR bReset THEN
             bCalibrateMoveAborted := TRUE;
             eStepState := E_MoveState.INTERRUPTED;
+        ELSIF tonCalibrateTimeout.Q THEN
+            // The drive never reached the calibration position: count the request
+            // as failed instead of holding bCalibrateMoveBusy forever. Drop the
+            // Run bit so the drive stops moving.
+            stDS402Drive.nDriveControl.4 := FALSE;
+            stMotionStage.bError := TRUE;
+            stMotionStage.nErrorId := E_LCLSMotionError.CALIBRATE_TIMEOUT;
+            stMotionStage.sCustomErrorMessage :=
+                F_MotionErrorCodeLookup(nErrorId := stMotionStage.nErrorId);
+            eStepState := E_MoveState.ERROR;
         ELSIF stDS402Drive.stDriveStatus.Bit13_OpModeSpecific THEN
             stMotionStage.bError := TRUE;
             eStepState := E_MoveState.ERROR;
@@ -95,6 +110,10 @@ CASE eStepState OF
 END_CASE
 
 tonSettlingTime(PT:=T#80MS);
+// Per-wait supervision: armed on entry to the waiting state (the post-transition
+// state is used here) and reset on exit, where the input is FALSE.
+tonCalibrateTimeout(IN := eStepState = E_MoveState.IN_PROGRESS,
+                    PT := tCalibrateTimeout);
 bHalt := FALSE;
 bReset := FALSE;]]></ST>
     </Implementation>

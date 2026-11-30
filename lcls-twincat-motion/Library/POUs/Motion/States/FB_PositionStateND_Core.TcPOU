@@ -98,6 +98,15 @@ fbMove(
     bDone=>stPlcToEpics.bDone,
 );
 
+// fbInput latches a fault when a move or a stop never completes. Report it through
+// the same EPICS error interface as a motion error: without this the request would
+// be dropped silently for as long as the axis stays busy.
+IF fbInput.bError THEN
+    stPlcToEpics.bError := TRUE;
+    stPlcToEpics.nErrorID := fbInput.nErrorId;
+    stPlcToEpics.sErrorMsg := fbInput.sErrorMessage;
+END_IF
+
 eEnumSet := stEpicsToPlc.nSetValue;
 eEnumGet := stPlcToEpics.nGetValue;
 ]]></ST>

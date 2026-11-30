@@ -4,6 +4,10 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Home
 VAR_INPUT
     bExecute : BOOL;
+    // Supervision deadline for the drive-side referencing move (TargetReached/Bit12)
+    tHomeTimeout : TIME := MotionConstants.HOME_TIMEOUT;
+    // Supervision deadline for the MC_SetPosition handshake that follows homing
+    tSetPositionTimeout : TIME := MotionConstants.SET_POSITION_TIMEOUT;
 END_VAR
 VAR_IN_OUT
     stDS402Drive         : ST_DS402Drive;
@@ -23,6 +27,12 @@ VAR
     bHalt : BOOL;
     {attribute 'hide'}
     tonSettlingTime     : TON;
+    // Per-wait supervision: bounds the drive-side referencing move and the
+    // MC_SetPosition handshake that follows it
+    {attribute 'hide'}
+    tonHomeTimeout      : TON;
+    {attribute 'hide'}
+    tonSetPosTimeout    : TON;
     {attribute 'hide'}
     rtHomeMove               : R_TRIG;
     fbSetPos: MC_SetPosition;
@@ -73,6 +83,16 @@ CASE eStepState OF
         IF bHalt THEN
             bHomeMoveAborted := TRUE;
             eStepState := E_MoveState.INTERRUPTED;
+        ELSIF tonHomeTimeout.Q THEN
+            // The drive never reported target reached: count the homing request as
+            // failed instead of holding bHomeMoveBusy forever. Drop the Run bit so
+            // the drive stops referencing.
+            stDS402Drive.nDriveControl.4 := FALSE;
+            stMotionStage.bError := TRUE;
+            stMotionStage.nErrorId := E_LCLSMotionError.HOME_TIMEOUT;
+            stMotionStage.sCustomErrorMessage :=
+                F_MotionErrorCodeLookup(nErrorId := stMotionStage.nErrorId);
+            eStepState := E_MoveState.ERROR;
         ELSIF stDS402Drive.stDriveStatus.Bit13_OpModeSpecific
            OR stDS402Drive.stDriveStatus.WarningCondition THEN
             stMotionStage.bError := TRUE;
@@ -111,6 +131,17 @@ CASE eStepState OF
             fbSetPos(Axis := stMotionStage.Axis, Execute := FALSE);
             bHomeMoveBusy := FALSE;
             stMotionStage.bError := TRUE;
+            stMotionStage.nErrorId := fbSetPos.ErrorID;
+            stMotionStage.sCustomErrorMessage := 'Set position after homing failed';
+            eStepState := E_MoveState.ERROR;
+        ELSIF tonSetPosTimeout.Q THEN
+            // MC_SetPosition never completed: abort it and count the homing as failed
+            fbSetPos(Axis := stMotionStage.Axis, Execute := FALSE);
+            bHomeMoveBusy := FALSE;
+            stMotionStage.bError := TRUE;
+            stMotionStage.nErrorId := E_LCLSMotionError.SET_POSITION_TIMEOUT;
+            stMotionStage.sCustomErrorMessage :=
+                F_MotionErrorCodeLookup(nErrorId := stMotionStage.nErrorId);
             eStepState := E_MoveState.ERROR;
         END_IF
 
@@ -124,6 +155,14 @@ CASE eStepState OF
 END_CASE
 
 tonSettlingTime(PT:=T#80MS);
+// Per-wait supervision: each timer is armed by the waiting state it guards (the
+// post-transition state is used here, so it arms on entry) and is reset on exit
+// because its input is FALSE in every other state.
+tonHomeTimeout(IN := eStepState = E_MoveState.STARTED
+                    OR eStepState = E_MoveState.IN_PROGRESS,
+               PT := tHomeTimeout);
+tonSetPosTimeout(IN := eStepState = E_MoveState.DONE,
+                 PT := tSetPositionTimeout);
 bHalt := FALSE;
 bReset := FALSE;]]></ST>
     </Implementation>

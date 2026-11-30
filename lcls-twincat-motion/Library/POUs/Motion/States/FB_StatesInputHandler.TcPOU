@@ -21,6 +21,8 @@ VAR_INPUT
     nStartingState: UINT;
     // TRUE if we have a move error, to prevent moves
     bMoveError: BOOL;
+    // How long a move or a stop may stay busy before the request is counted as failed
+    tMoveTimeout: TIME := MotionConstants.MOVE_TIMEOUT;
 END_VAR
 VAR_OUTPUT
     // The goal index to input to the motion FB. This will be clamped to the range 0..GeneralConstants.MAX_STATES
@@ -29,6 +31,13 @@ VAR_OUTPUT
     bExecMove: BOOL;
     // The bReset boolean to input to the motion FB
     bResetMove: BOOL;
+    // Latched fault: TRUE if a move or stop wait expired without the axis de-busying.
+    // Cleared only by bResetMove (or by the FB's first-call initialization).
+    bError: BOOL;
+    // Error code matching bError
+    nErrorId: UDINT;
+    // Diagnostic text matching bError
+    sErrorMessage: STRING;
 END_VAR
 VAR
     nState: UINT;
@@ -36,11 +45,16 @@ VAR
     nQueuedGoal: UINT;
     bNewMove: BOOL;
     nCachedStart: UINT;
+    // TRUE while we are in one of the states that wait on the motion FB
+    bInBusyWait: BOOL;
+    // Per-wait supervision timer, shared by both busy-wait states
+    tonWait: TON;
 END_VAR
 VAR CONSTANT
     IDLE: UINT := 0;
     GOING: UINT := 1;
     WAIT_STOP: UINT := 2;
+    ERROR: UINT := 3;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -54,6 +68,8 @@ IF bResetMove OR NOT bInit THEN
     bExecMove := FALSE;
     nState := IDLE;
     bNewMove := FALSE;
+    bError := FALSE;
+    nErrorId := 0;
 END_IF
 
 IF stUserInput.nSetValue <> 0 THEN
@@ -77,7 +93,13 @@ CASE nState OF
             nCurrGoal := nStartingState;
         END_IF
     GOING:
-        IF bNewMove THEN
+        IF tonWait.Q THEN
+            // The move never finished: count the request as failed and hold it
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+            bExecMove := FALSE;
+            nState := ERROR;
+        ELSIF bNewMove THEN
             // New request, currently moving -> ask for a stop
             nState := WAIT_STOP;
             bExecMove := FALSE;
@@ -87,14 +109,32 @@ CASE nState OF
             bExecMove := FALSE;
         END_IF
     WAIT_STOP:
-        IF NOT bMoveBusy THEN
+        IF tonWait.Q THEN
+            // The stop never completed: count the request as failed and hold it
+            bError := TRUE;
+            nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+            bExecMove := FALSE;
+            nState := ERROR;
+        ELSIF NOT bMoveBusy THEN
             nState := IDLE;
         END_IF
+    ERROR:
+        // Latched: no further move is requested until the caller resets us
+        bExecMove := FALSE;
 END_CASE
 
 IF bMoveError THEN
     bExecMove := FALSE;
 END_IF
+
+// Per-wait supervision: one timer for both busy waits, armed while we sit in one of
+// them and reset on exit (its input is FALSE in every other state). Expiry is
+// handled in the waiting states above.
+bInBusyWait := nState = GOING OR nState = WAIT_STOP;
+tonWait(IN := bInBusyWait, PT := tMoveTimeout);
+
+// The diagnostic text always follows the latched error id
+sErrorMessage := F_MotionErrorCodeLookup(nErrorId := nErrorId);
 
 // Detect if the set/start position updates without a move
 nCachedStart := nStartingState;

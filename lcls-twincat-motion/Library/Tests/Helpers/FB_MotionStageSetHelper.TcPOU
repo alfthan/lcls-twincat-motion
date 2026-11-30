@@ -7,6 +7,11 @@ VAR_INPUT
     bExecute: BOOL;
     // The position to set the motor to
     fStartPosition: LREAL;
+    // How long the axis may stay busy (or errored) after the reset before this is
+    // counted as failed
+    tResetTimeout: TIME := MotionConstants.MOVE_TIMEOUT;
+    // How long the NC set position may take before this is counted as failed
+    tSetPositionTimeout: TIME := MotionConstants.SET_POSITION_TIMEOUT;
 END_VAR
 VAR_IN_OUT
     stMotionStage: ST_MotionStage;
@@ -16,11 +21,21 @@ VAR_OUTPUT
     bResetDone: BOOL;
     // Goes to TRUE once the set position completes.
     bSetDone: BOOL;
+    // Latched fault: TRUE if a wait expired without completing. Cleared on the
+    // rising edge of bExecute.
+    bError: BOOL;
+    // Error code matching bError
+    nErrorId: UDINT;
+    // Diagnostic text matching bError
+    sErrorMessage: STRING;
 END_VAR
 VAR
     rtExec: R_TRIG;
     mcSetPos: MC_SetPosition;
     stSetPositionOptions : ST_SetPositionOptions;
+    // Per-wait supervision: one timer for the reset wait, one for the set position
+    tonResetTimeout: TON;
+    tonSetPosTimeout: TON;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -37,15 +52,41 @@ IF rtExec.Q THEN
     );
     bResetDone := FALSE;
     bSetDone := FALSE;
+    bError := FALSE;
+    nErrorId := 0;
 END_IF
 
 bResetDone := NOT stMotionStage.bError AND NOT stMotionStage.bBusy;
+
+// Per-wait supervision: the reset wait is armed while the axis is still busy or
+// errored, the set position wait while the set position has not completed. Both
+// reset on exit because their inputs go FALSE, and both are counted as failed on
+// expiry instead of spinning forever.
+tonResetTimeout(IN := bExecute AND NOT bResetDone AND NOT bError,
+    PT := tResetTimeout);
+tonSetPosTimeout(IN := bExecute AND bResetDone AND NOT bSetDone AND NOT bError,
+    PT := tSetPositionTimeout);
+
+IF tonResetTimeout.Q THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+ELSIF tonSetPosTimeout.Q THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.SET_POSITION_TIMEOUT;
+    // Abort the stuck set position command so the axis stops being re-commanded
+    mcSetPos(
+        Axis:=stMotionStage.Axis,
+        Execute:=FALSE
+    );
+END_IF
+
+sErrorMessage := F_MotionErrorCodeLookup(nErrorId := nErrorId);
 
 IF bResetDone THEN
     stMotionStage.bReset := FALSE;
 END_IF
 
-IF NOT bSetDone THEN
+IF NOT bSetDone AND NOT bError THEN
     stMotionStage.bEnable := FALSE;
     IF stMotionStage.Axis.NcToPlc.ActPos <> fStartPosition THEN
         stSetPositionOptions.ClearPositionLag := TRUE;

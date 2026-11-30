@@ -13,6 +13,14 @@ VAR_INPUT
     fVelocity: LREAL;
     // The allowable deviation from the goal position to be considered done moving.
     fDelta: LREAL;
+    // How long the axis may stay busy (or errored) after the reset before this is
+    // counted as failed
+    tResetTimeout: TIME := MotionConstants.MOVE_TIMEOUT;
+    // How long the NC set position may take before this is counted as failed
+    tSetPositionTimeout: TIME := MotionConstants.SET_POSITION_TIMEOUT;
+    // How long the move may take to arrive inside fDelta before this is counted
+    // as failed
+    tMoveTimeout: TIME := MotionConstants.MOVE_TIMEOUT;
 END_VAR
 VAR_IN_OUT
     stMotionStage: ST_MotionStage;
@@ -26,10 +34,21 @@ VAR_OUTPUT
     bMotionStarted: BOOL;
     // Goes to TRUE once the motor reaches its destination.
     bMoveDone: BOOL;
+    // Latched fault: TRUE if a wait expired without completing. Cleared on the
+    // rising edge of bExecute or by Reset().
+    bError: BOOL;
+    // Error code matching bError
+    nErrorId: UDINT;
+    // Diagnostic text matching bError
+    sErrorMessage: STRING;
 END_VAR
 VAR
     rtExec: R_TRIG;
     mcSetPos: MC_SetPosition;
+    // Per-wait supervision: one timer per wait this helper performs
+    tonResetTimeout: TON;
+    tonSetPosTimeout: TON;
+    tonMoveTimeout: TON;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -47,13 +66,46 @@ IF rtExec.Q THEN
     bSetDone := FALSE;
     bMotionStarted := FALSE;
     bMoveDone := FALSE;
+    bError := FALSE;
+    nErrorId := 0;
 END_IF
 
 bResetDone := NOT stMotionStage.bError AND NOT stMotionStage.bBusy;
 bMoveDone := stMotionStage.Axis.NcToPlc.ActPos <= fGoalPosition + fDelta AND
              stMotionStage.Axis.NcToPlc.ActPos >= fGoalPosition - fDelta;
 
-IF NOT bSetDone THEN
+// Per-wait supervision: one timer per wait, each armed while its wait is pending and
+// reset on exit because its input goes FALSE. Expiry counts the request as failed
+// and drops the pending command instead of waiting forever.
+tonResetTimeout(IN := bExecute AND NOT bResetDone AND NOT bError,
+    PT := tResetTimeout);
+tonSetPosTimeout(IN := bExecute AND bResetDone AND NOT bSetDone AND NOT bError,
+    PT := tSetPositionTimeout);
+tonMoveTimeout(IN := bExecute AND bSetDone AND NOT bMoveDone AND NOT bError,
+    PT := tMoveTimeout);
+
+IF tonResetTimeout.Q THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+ELSIF tonSetPosTimeout.Q THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.SET_POSITION_TIMEOUT;
+    // Abort the stuck set position command so the axis stops being re-commanded
+    mcSetPos(
+        Axis:=stMotionStage.Axis,
+        Execute:=FALSE
+    );
+ELSIF tonMoveTimeout.Q THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.MOVE_TIMEOUT;
+    // Clear the pending move command so the axis stops chasing it
+    stMotionStage.bMoveCmd := FALSE;
+    stMotionStage.bExecute := FALSE;
+END_IF
+
+sErrorMessage := F_MotionErrorCodeLookup(nErrorId := nErrorId);
+
+IF NOT bSetDone AND NOT bError THEN
     stMotionStage.bReset := TRUE;
     stMotionStage.bEnable := FALSE;
     IF stMotionStage.stAxisStatus.fActPosition <> fStartPosition THEN
@@ -67,7 +119,7 @@ IF NOT bSetDone THEN
     ELSE
         bSetDone := TRUE;
     END_IF
-ELSE
+ELSIF NOT bError THEN
     stMotionStage.bEnable := TRUE;
     IF NOT bMotionStarted AND NOT stMotionStage.Axis.Status.Disabled THEN
         stMotionStage.fPosition := fGoalPosition;
@@ -104,6 +156,8 @@ bResetDone := FALSE;
 bSetDone := FALSE;
 bMotionStarted := FALSE;
 bMoveDone := FALSE;
+bError := FALSE;
+nErrorId := 0;
 ]]></ST>
       </Implementation>
     </Method>
