@@ -3,10 +3,36 @@
   <POU Name="FB_MotionStageMCS2" Id="{8a1beccb-8ae6-4cef-98b6-1d3261aefb9e}" SpecialFunc="None">
     <Declaration><![CDATA[(*
     MCS2 Motion Stage
-    Controls a stage in CSP (NC), STEP_MODE, and Homing via DS402 interface.
-    - Uses overridden Position Holding timer.
-    - power enable mode must be 'DURING_MOTION' for closed-loop (CSP) control.
-    - Set bServo PV to true for closed-loop, clear for open-loop (step mode).
+    Controls a stage in CLOSED_LOOP (CSP / NC), STEP, HOME and CALIBRATE through the
+    DS402 interface.
+    - Uses overridden Position Holding timer (nHoldTime).
+    - Power enable mode must be 'DURING_MOTION' for closed-loop (CSP) control.
+
+    Operating mode contract
+    - The requested mode is stChanParams.eOpModeReq (E_MCS2OpModeReq, EPICS PV
+      OPMODE_REQ). It is the single source of truth: FB_MCS2DriveManager maps it onto
+      E_MCS2OpMode and switches the drive whenever that value changes, including the
+      DS402 power-up sequence when the drive is not operational in the new mode.
+    - A motion request raises the mode it needs, so the operator commands the motion
+      and not the mode:
+          STEP_MOVE (bStepMoveCmd)         -> E_MCS2OpModeReq.STEP
+          motor record HOME (bHomeCmd)     -> E_MCS2OpModeReq.HOME
+          DO_CALIB (bCalibrationCmd)       -> E_MCS2OpModeReq.CALIBRATION
+          move command (bMoveCmd)          -> E_MCS2OpModeReq.CLOSED_LOOP
+      Step jogs (STEP_FORWARD / STEP_REVERSE) move in step mode but do not select it;
+      STEP_MOVE must already be requested.
+    - A completed home or calibration writes CLOSED_LOOP back into eOpModeReq
+      (PostMoveChecks), returning the drive to CSP so the NC regains control.
+    - CLOSED_LOOP: the NC owns the drive. Control word and mode of operation follow
+      nDriveControlNC / nModeOfOperationNC and motion runs through MC_MoveAbsolute.
+      STEP, HOME and CALIBRATE: this FB drives the control word itself through
+      fbStepMode / fbhome / fbCalibrate, gated on the matching
+      fbDriveManager.bStepModeEnabled / bHomeModeEnabled / bCalibrationModeEnabled
+      flag and on the drive being operational.
+    - HOME and CALIBRATE disable NC position-lag monitoring first and hold the
+      referencing move until that write lands (bounded by tonLagClearTimeout).
+    - Mode selection is request-driven only: there is no separate servo/step enable
+      PV. Write OPMODE_REQ, or issue the motion command, to change the mode.
 *)
 {attribute 'call_after_init'}
 FUNCTION_BLOCK FB_MotionStageMCS2
