@@ -12,6 +12,21 @@
     - bMaintMode = no move restrictions for all motors.
     - bMaintMode = fast fault
     - Wrong count = fast fault
+
+    Fault contract, as implemented in FB_StatePMPSEnablesND:
+    - bMaintMode = TRUE raises a MAINT_MODE fast fault and relaxes the limits of
+      every active motor (bEnable is forced off inside the FB).
+    - nActiveMotorCount outside 1..MotionConstants.MAX_STATE_MOTORS raises an
+      INTERNAL_ERROR fast fault and sets bMotorCountError, and no motor gets an
+      enable at all.
+    - A motor without a valid goal state raises an INVALID_GOAL fast fault.
+
+    fbFFHWO.q_xFastFaultOut is the fail-safe fast fault hardware output: it is TRUE
+    when no fast fault is active and FALSE when at least one fast fault is active.
+    The assertions below are written against that polarity, so "no fast fault" is
+    checked with AssertTrue and "fast faulted" with AssertFalse. Each assert message
+    describes the failure, so it is printed when the documented behaviour did not
+    happen.
 *)
 VAR
     astMotionStage: ARRAY[1..MotionConstants.MAX_STATE_MOTORS] OF ST_MotionStage;
@@ -23,7 +38,7 @@ END_VAR
     <Implementation>
       <ST><![CDATA[
 // Spoof motor enables
-FOR nIter := 1 TO 3 DO
+FOR nIter := 1 TO MotionConstants.MAX_STATE_MOTORS DO
     astMotionStage[nIter].bAllEnable := TRUE;
     astMotionStage[nIter].bAllForwardEnable := TRUE;
     astMotionStage[nIter].bAllBackwardEnable := TRUE;
@@ -52,33 +67,73 @@ TestCount();]]></ST>
     <Method Name="TestCount" Id="{d6400f38-11a7-4492-ab2a-c88608732da8}">
       <Declaration><![CDATA[METHOD TestCount
 VAR_INST
-    fbEnables: FB_StatePMPSEnablesND;
-    fbFFHWO: FB_HardwareFFOutput := (bAutoReset := TRUE);
+    // One FB and one FFO per bad count, so each bad count faults on its own
+    fbEnablesZero: FB_StatePMPSEnablesND;
+    fbFFHWOZero: FB_HardwareFFOutput := (bAutoReset := TRUE);
+    fbEnablesTooMany: FB_StatePMPSEnablesND;
+    fbFFHWOMany: FB_HardwareFFOutput := (bAutoReset := TRUE);
+    // One more motor than the state arrays can hold, so an invalid motor count
+    nTooManyMotors: UINT := MotionConstants.MAX_STATE_MOTORS + 1;
 END_VAR
 ]]></Declaration>
       <Implementation>
         <ST><![CDATA[
 TEST('TestCount');
 
-fbFFHWO.EvaluateOutput();
-// No faults please
+// CheckCount rejects a motor count of zero: no motor would ever get an enable.
+fbFFHWOZero.EvaluateOutput();
+// No fast fault please: the fail-safe output must still be energized before we start
 AssertTrue(
-    fbFFHWO.q_xFastFaultOut,
-    'Had faults prior to test',
+    fbFFHWOZero.q_xFastFaultOut,
+    'Fast fault was already active before the test started',
 );
-fbEnables(
+fbEnablesZero(
     astMotionStage:=astMotionStage,
     astPositionState:=astPositionState,
-    fbFFHWO:=fbFFHWO,
+    fbFFHWO:=fbFFHWOZero,
+    bEnable:=TRUE,
+    nActiveMotorCount:=0,
     nGoalStateIndex:=1,
-    sDeviceName:='TestUnderOverGoals',
+    sDeviceName:='TestCountZero',
     bMaintMode:=FALSE,
 );
-fbFFHWO.EvaluateOutput();
-// Must fault with bad count
+fbFFHWOZero.EvaluateOutput();
+// Must fault with bad count: the fail-safe output must now be de-energized
 AssertFalse(
-    fbFFHWO.q_xFastFaultOut,
-    'Had no fault with bad count',
+    fbFFHWOZero.q_xFastFaultOut,
+    'Bad motor count of zero did not cause a fast fault',
+);
+AssertTrue(
+    fbEnablesZero.bMotorCountError,
+    'Bad motor count of zero was not reported on bMotorCountError',
+);
+
+// CheckCount also rejects a motor count above MotionConstants.MAX_STATE_MOTORS.
+fbFFHWOMany.EvaluateOutput();
+// No fast fault please: the fail-safe output must still be energized before we start
+AssertTrue(
+    fbFFHWOMany.q_xFastFaultOut,
+    'Fast fault was already active before the test started',
+);
+fbEnablesTooMany(
+    astMotionStage:=astMotionStage,
+    astPositionState:=astPositionState,
+    fbFFHWO:=fbFFHWOMany,
+    bEnable:=TRUE,
+    nActiveMotorCount:=nTooManyMotors,
+    nGoalStateIndex:=1,
+    sDeviceName:='TestCountTooMany',
+    bMaintMode:=FALSE,
+);
+fbFFHWOMany.EvaluateOutput();
+// Must fault with bad count: the fail-safe output must now be de-energized
+AssertFalse(
+    fbFFHWOMany.q_xFastFaultOut,
+    'Motor count above MAX_STATE_MOTORS did not cause a fast fault',
+);
+AssertTrue(
+    fbEnablesTooMany.bMotorCountError,
+    'Motor count above MAX_STATE_MOTORS was not reported on bMotorCountError',
 );
 
 TEST_FINISHED();
@@ -90,6 +145,9 @@ TEST_FINISHED();
 VAR_INST
     fbEnables: FB_StatePMPSEnablesND;
     fbFFHWO: FB_HardwareFFOutput := (bAutoReset := TRUE);
+    // The number of motors this ND state mover uses: all of them must be relaxed
+    nMotors: UINT := 2;
+    nMotor: UINT;
 END_VAR
 ]]></Declaration>
       <Implementation>
@@ -97,43 +155,45 @@ END_VAR
 TEST('TestMaint');
 
 fbFFHWO.EvaluateOutput();
-// No faults please
+// No fast fault please: the fail-safe output must still be energized before we start
 AssertTrue(
     fbFFHWO.q_xFastFaultOut,
-    'Had faults prior to test',
+    'Fast fault was already active before the test started',
 );
+// bEnable is deliberately TRUE: maintenance mode has to relax the limits of a fully
+// enabled PMPS FB instead of leaning on the FB already being disabled.
 fbEnables(
     astMotionStage:=astMotionStage,
     astPositionState:=astPositionState,
     fbFFHWO:=fbFFHWO,
-    nActiveMotorCount:=2,
+    bEnable:=TRUE,
+    nActiveMotorCount:=nMotors,
     nGoalStateIndex:=1,
-    sDeviceName:='TestUnderOverGoals',
+    sDeviceName:='TestMaint',
     bMaintMode:=TRUE,
 );
 fbFFHWO.EvaluateOutput();
-// Must fault in maint mode
+// Must fault in maint mode: free movement is bought with a MAINT_MODE fast fault
 AssertFalse(
     fbFFHWO.q_xFastFaultOut,
-    'Had no fault in maintenance mode',
+    'Maintenance mode did not cause a fast fault',
 );
-// All overrides should be relaxed
-AssertTrue(
-    fbEnables.abForwardEnabled[1],
-    'In maintenance mode, we should be able to move anywhere',
+// A maintenance mode fault is not a motor count fault
+AssertFalse(
+    fbEnables.bMotorCountError,
+    'Maintenance mode was reported as a motor count error',
 );
-AssertTrue(
-    fbEnables.abBackwardEnabled[1],
-    'In maintenance mode, we should be able to move anywhere',
-);
-AssertTrue(
-    fbEnables.abForwardEnabled[1],
-    'In maintenance mode, we should be able to move anywhere',
-);
-AssertTrue(
-    fbEnables.abBackwardEnabled[1],
-    'In maintenance mode, we should be able to move anywhere',
-);
+// All overrides should be relaxed, for every active motor index
+FOR nMotor := 1 TO nMotors DO
+    AssertTrue(
+        fbEnables.abForwardEnabled[nMotor],
+        CONCAT('Forward should be relaxed in maintenance mode, motor ', UINT_TO_STRING(nMotor)),
+    );
+    AssertTrue(
+        fbEnables.abBackwardEnabled[nMotor],
+        CONCAT('Backward should be relaxed in maintenance mode, motor ', UINT_TO_STRING(nMotor)),
+    );
+END_FOR
 
 TEST_FINISHED();]]></ST>
       </Implementation>
@@ -165,10 +225,19 @@ fbEnables(
     bMaintMode:=FALSE,
 );
 fbFFHWO.EvaluateOutput();
-// No faults please
+// No faults please: valid goals, valid motor count, and not in maintenance mode
 AssertTrue(
     fbFFHWO.q_xFastFaultOut,
-    'Had faults in normal situation',
+    'Fast fault was active in a normal situation',
+);
+// Both motors have a valid goal state, so neither may raise an INVALID_GOAL fault
+AssertTrue(
+    fbEnables.abValidGoal[1],
+    'Motor 1 should have a valid goal',
+);
+AssertTrue(
+    fbEnables.abValidGoal[2],
+    'Motor 2 should have a valid goal',
 );
 // All core enables are true
 AssertTrue(
