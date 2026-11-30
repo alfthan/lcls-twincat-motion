@@ -5,12 +5,25 @@
 (*
     Set all the values needed for a fake motor to be movable
     via the IOC, then call FB_MotionStage
+
+    Every safety-relevant stand-in (STO/hardware enable, PMPS power governor) defaults to FALSE
+    and only follows an explicit caller command, so a simulated stage is de-energized unless
+    motion is deliberately permitted.
 *)
 VAR_IN_OUT
     stMotionStage: ST_MotionStage;
 END_VAR
 VAR_INPUT
-    nEnableMode: E_StageEnableMode := E_StageEnableMode.ALWAYS;
+    // When the simulated stage is automatically enabled.
+    // Defaults to DURING_MOTION so the simulated stage is not permanently powered.
+    nEnableMode: E_StageEnableMode := E_StageEnableMode.DURING_MOTION;
+    // Simulation stand-in for the STO/hardware enable input (ST_MotionStage.bHardwareEnable).
+    // Defaults to FALSE: the simulated stage stays de-energized until the caller explicitly
+    // permits motion.
+    bSimHardwareEnable: BOOL := FALSE;
+    // Simulation stand-in for the PMPS power governor (ST_MotionStage.bPowerSelf).
+    // Defaults to FALSE: PMPS may only be bypassed through an explicit caller command.
+    bSimPowerSelf: BOOL := FALSE;
 END_VAR
 VAR
     fbMotionStage: FB_MotionStage;
@@ -18,17 +31,19 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[IF NOT bInit THEN
+      <ST><![CDATA[// Simulation stand-ins for the absent STO and PMPS safety inputs.
+// Both default to FALSE and only follow the caller's explicit command, so the simulated
+// stage is de-energized unless motion is deliberately permitted.
+stMotionStage.bHardwareEnable := bSimHardwareEnable;
+stMotionStage.bPowerSelf := bSimPowerSelf;
+
+IF NOT bInit THEN
     bInit := TRUE;
     // Stand-in for no forward limit
     stMotionStage.bLimitForwardEnable := TRUE;
     // Stand-in for no reverse limit
     stMotionStage.bLimitBackwardEnable := TRUE;
-    // Stand-in for no STO button
-    stMotionStage.bHardwareEnable := TRUE;
-    // Stand-in for no PMPS governer
-    stMotionStage.bPowerSelf := TRUE;
-    // Always keep it enabled for testing ease
+    // Take the caller's enable mode (the default is not a permanent enable)
     stMotionStage.nEnableMode := nEnableMode;
 END_IF
 // Call FB_MotionStage to do the thing

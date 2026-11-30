@@ -1,7 +1,15 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_WriteStepModeParameters" Id="{309453e5-6198-4e60-a7a5-fef2f5a9da17}" SpecialFunc="None">
-    <Declaration><![CDATA[// Sequential SDOs at startup or when forced; parallel writes otherwise (mirrors Homing Params block).
+    <Declaration><![CDATA[(*
+    Write the MCS2 open-loop step mode parameters over CoE.
+
+    Sequential SDOs at startup or when forced; parallel writes otherwise (mirrors Homing Params block).
+
+    The SDO execute flags are safety-relevant command bits and default to FALSE. They are only
+    asserted while the block is actively commanded, and they are cleared whenever the block is
+    not enabled or has faulted, so no write is left pending on the drive.
+*)
 FUNCTION_BLOCK FB_WriteStepModeParameters
 VAR_INPUT
     bEnable : BOOL;
@@ -66,6 +74,14 @@ END_VAR
     OR NOT __ISVALIDREF(stMotionStage)
     OR NOT __ISVALIDREF(stMCS2ChanParameter) THEN
     RETURN;
+END_IF
+
+// Fail-safe: an SDO execute must never stay asserted while the block is not commanded or
+// has faulted. The drive has to be left uncommanded.
+IF NOT bEnable OR nJogParamStep = ERROR THEN
+    fbSetSteps.bExecute    := FALSE;
+    fbSetStepAmp.bExecute  := FALSE;
+    fbSetStepFreq.bExecute := FALSE;
 END_IF
 
 IF bEnable THEN
@@ -159,6 +175,10 @@ IF bEnable THEN
                 bStepModeParamsSet := TRUE;
 
             ERROR:
+                // Fault: drop every SDO execute so the failed write cannot remain asserted
+                fbSetSteps.bExecute    := FALSE;
+                fbSetStepAmp.bExecute  := FALSE;
+                fbSetStepFreq.bExecute := FALSE;
                 bStepModeParamsSet := FALSE;
 
             ELSE

@@ -4,6 +4,10 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_PositionState1D_InOut
 (*
     An example and usable drop-in instance for a 1D state device with just an IN and an OUT state.
+
+    The wrapped FB_PositionState1D is only enabled through the explicit, default-FALSE bEnable
+    input: the block never passes a hard-coded TRUE permit, and a faulted stage is treated as
+    not enabled, so the mover is de-energized unless the caller deliberately commands motion.
 *)
 VAR_IN_OUT
     // Include a stage that can be passed into the FB
@@ -20,6 +24,9 @@ VAR_INPUT
       io: io
     '}
     eStateReq: E_EpicsInOut;
+    // Explicit enable/permit for the wrapped state mover. Defaults to FALSE so the mover is
+    // de-energized until motion is deliberately requested.
+    bEnable: BOOL := FALSE;
 END_VAR
 VAR_OUTPUT
     // Define an ENUM for EPICS to use to report the new value.
@@ -57,7 +64,9 @@ fbPositionState1D(
     astPositionState:=astPositionState,
     eEnumSet:=eStateReq,
     eEnumGet:=eStateGet,
-    bEnable:=TRUE,
+    // Gated by the default-FALSE enable input and cleared on a stage fault; never a
+    // hard-coded TRUE permit.
+    bEnable:=bEnable AND NOT stMotionStage.bError,
 );
 
 // Send updates made on the array back to the inputs (VAR_IN_OUT) for maximum clarity

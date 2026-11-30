@@ -484,13 +484,13 @@ IF tonTimer.Q OR fbMove.bSetDone THEN
         fbFFHWO.q_xFastFaultOut,
         'Fast fault in normal situation',
     );
-    AssertTrue(
+    AssertFalse(
         fbStateEnables.bBackwardEnabled,
-        'Backward disabled when fb is supposed to be disabled',
+        'Backward must not be permitted while the FB is disabled',
     );
-    AssertTrue(
+    AssertFalse(
         fbStateEnables.bForwardEnabled,
-        'Forward disabled when fb is supposed to be disabled',
+        'Forward must not be permitted while the FB is disabled',
     );
     bOneTestDone := TRUE;
     TEST_FINISHED();

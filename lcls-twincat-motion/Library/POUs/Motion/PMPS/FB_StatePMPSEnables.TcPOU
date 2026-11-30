@@ -10,8 +10,10 @@
     When not at the goal, the motor can only move toward the goal.
     When at the goal, the motor can move within the position's delta.
 
-    With no goals or other strange states, the motor is permitted to move in either direction
-    to help restore it to a known position.
+    Both direction permits are safety-relevant and default to FALSE. With no goal, an
+    unknown/invalid state, a latched fault or a disabled block, no motion is permitted.
+    Moving in both directions requires the explicit maintenance-mode command (bMaintMode),
+    which the ND caller turns into a fast fault.
 *)
 VAR_IN_OUT
     // The motor with a position state.
@@ -30,6 +32,10 @@ VAR_INPUT
     eStatePMPSStatus: E_StatePMPSStatus;
     // Connect to the BPTM
     bTransitionAuthorized: BOOL;
+    // Set to TRUE to deliberately allow motion in both directions while the position limits
+    // are disabled (maintenance mode). Defaults to FALSE: with the limits off and no explicit
+    // maintenance command, no motion is permitted.
+    bMaintMode: BOOL := FALSE;
 END_VAR
 VAR_OUTPUT
     // The enable state we send to MC_Power. This is a pass-through from stMotionStage.
@@ -137,10 +143,23 @@ ffNoGoal(
       <Implementation>
         <ST><![CDATA[
 (*
-    This action sets bForwardEnable and bBackwardEnable based on
+    This action sets bForwardEnabled and bBackwardEnabled based on
     the current position and the calculated bounds.
+
+    Both permits are safety-relevant and default to FALSE (de-energized). They are only
+    asserted when there is an explicit, authorized reason to move:
+    - the block is enabled, a valid goal was seen and the axis is inside its bounds, or
+    - bMaintMode is TRUE, the caller's deliberate maintenance-mode command.
+    A latched stage fault, a disabled block or an unknown state never permits motion.
 *)
-IF bLockBounds THEN
+bForwardEnabled  := FALSE;
+bBackwardEnabled := FALSE;
+
+IF stMotionStage.bError THEN
+    // Latched fault: never permit motion.
+    bForwardEnabled  := FALSE;
+    bBackwardEnabled := FALSE;
+ELSIF bLockBounds THEN
     // Prevent forward/backward motion if the position of the axis is outside of the upper/lower bounds respectively.
     // Prevent forward/backward motion if the command to the axis is outside of the upper/lower bounds respectively.
     bForwardEnabled  := stMotionStage.Axis.NcToPlc.ActPos < fUpperPos AND stMotionStage.fPosition < fUpperPos;
@@ -153,9 +172,9 @@ IF bLockBounds THEN
         stMotionStage.sCustomErrorMessage := CONCAT(CONCAT(CONCAT(
             'Limits exceeded for most recent PMPS position state: ', LREAL_TO_FMTSTR(fLowerPos,5,TRUE)), ' < pos < '), LREAL_TO_FMTSTR(fUpperPos,5,TRUE));
     END_IF
-ELSE
-    // Either invalid state with a fault or FB not enabled
-    bForwardEnabled := TRUE;
+ELSIF bMaintMode THEN
+    // Explicit maintenance-mode command: move freely in both directions.
+    bForwardEnabled  := TRUE;
     bBackwardEnabled := TRUE;
 END_IF
 ]]></ST>

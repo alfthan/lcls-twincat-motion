@@ -161,6 +161,8 @@ END_CASE
 
 stMotionStage.bHardwareEnable := TRUE;
 stMotionStage.bPowerSelf := TRUE;
+// bUserEnable defaults to FALSE since it is a safety-relevant enable: permit motion explicitly
+stMotionStage.bUserEnable := TRUE;
 
 stMotionStage.bLimitBackwardEnable := bLimitBackward;
 stMotionStage.bLimitForwardEnable := bLimitForward;

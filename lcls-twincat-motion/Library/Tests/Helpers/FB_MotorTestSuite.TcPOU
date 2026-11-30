@@ -25,7 +25,9 @@ END_VAR
         <ST><![CDATA[stMotionStage.bHardwareEnable := TRUE;
 stMotionStage.bLimitBackwardEnable := TRUE;
 stMotionStage.bLimitForwardEnable := TRUE;
-stMotionStage.bPowerSelf := TRUE;]]></ST>
+stMotionStage.bPowerSelf := TRUE;
+// bUserEnable defaults to FALSE since it is a safety-relevant enable: permit motion explicitly
+stMotionStage.bUserEnable := TRUE;]]></ST>
       </Implementation>
     </Method>
     <Method Name="SetEnablesPMPS" Id="{29072525-240d-4c4a-8b5e-95863d0109d6}">

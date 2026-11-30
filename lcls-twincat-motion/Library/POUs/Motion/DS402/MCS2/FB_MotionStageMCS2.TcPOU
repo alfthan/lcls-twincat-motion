@@ -430,6 +430,8 @@ IF stMotionStage.bReset THEN
     stChanParams.sMCS2ErrorMessage   := '';
     fbStepMode.Reset();
     fbhome.Reset();
+    // Abort an in-progress calibration too, so a reset drops the calibration command bits
+    fbCalibrate.Reset();
     bReset := TRUE;
     bLagClearPending := FALSE;
     IF fbDriveManager.bDS402Manual THEN
@@ -446,6 +448,8 @@ rtHaltEdge(CLK := bHalt);
 IF rtHaltEdge.Q AND fbDriveManager.bDS402Manual THEN
     fbStepMode.Halt();
     fbhome.Halt();
+    // Abort an in-progress calibration too, so a user halt drops the calibration command bits
+    fbCalibrate.Halt();
     stDS402Drive.nDriveControl.8 := TRUE;
 END_IF
 

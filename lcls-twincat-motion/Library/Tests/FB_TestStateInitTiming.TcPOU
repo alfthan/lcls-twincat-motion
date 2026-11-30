@@ -8,9 +8,14 @@ VAR
 END_VAR
 ]]></Declaration>
     <Implementation>
-      <ST><![CDATA[fbMotionStageSim(
+      <ST><![CDATA[// The simulated stage starts de-energized (fail-safe defaults): explicitly permit motion
+// for this test, modelling the operator enable and the absent STO/PMPS inputs.
+stMotionStage.bUserEnable := TRUE;
+fbMotionStageSim(
     stMotionStage:=stMotionStage,
     nEnableMode:=E_StageEnableMode.DURING_MOTION,
+    bSimHardwareEnable:=TRUE,
+    bSimPowerSelf:=TRUE,
 );
 
 PassiveReinit();]]></ST>

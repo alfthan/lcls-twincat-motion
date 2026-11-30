@@ -2,6 +2,14 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MCS2Calibrate" Id="{4b86a6e1-43f7-489f-9e64-44b7835fe9ac}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Calibrate
+(*
+    MCS2 open-loop calibration routine.
+
+    The calibration-enable (nDriveControl.3) and calibration-run (nDriveControl.4) bits are
+    safety-relevant commands: they are only asserted while a calibration is actively commanded
+    and every exit path (DONE, INTERRUPTED, ERROR) drops them, so the drive is left uncommanded
+    after a completion, an abort or a fault. The bits are never initialized TRUE.
+*)
 VAR_INPUT
     bExecute : BOOL;
 END_VAR
@@ -38,10 +46,12 @@ rtCalibrateMove(CLK := bExecute);
 CASE eStepState OF
 
     E_MoveState.IDLING:
+        // Not commanding a calibration: the command bits are FALSE here, because they are
+        // dropped by every exit path below (and are FALSE on the first scan).
         IF rtCalibrateMove.Q THEN
             bCalibrateMoveBusy := TRUE;
             bCalibrateMoveDone := FALSE;
-            // Set bits 0-3 for calibration enable
+            // Calibration enable (bit 3) is only asserted now that the command was requested
             stDS402Drive.nDriveControl.3 := TRUE;
             eStepState := E_MoveState.INIT;
         END_IF
@@ -73,6 +83,9 @@ CASE eStepState OF
         END_IF
 
     E_MoveState.INTERRUPTED:
+        // Aborted by Halt/Reset: drop the calibration enable as well as the run bit so the
+        // drive is left uncommanded.
+        stDS402Drive.nDriveControl.3 := FALSE;
         stDS402Drive.nDriveControl.4 := FALSE;
         bCalibrateMoveBusy := FALSE;
         eStepState := E_MoveState.IDLING;
@@ -80,6 +93,8 @@ CASE eStepState OF
     E_MoveState.REACHED:
         bCalibrateMoveBusy := FALSE;
         bCalibrateMoveDone := TRUE;
+        // Calibration finished: drop both command bits.
+        stDS402Drive.nDriveControl.3 := FALSE;
         stDS402Drive.nDriveControl.4 := FALSE;
         eStepState := E_MoveState.DONE;
     E_MoveState.DONE:
@@ -88,6 +103,10 @@ CASE eStepState OF
         END_IF
     E_MoveState.ERROR:
         bCalibrateMoveBusy := FALSE;
+        // Fault: drop both command bits so the calibration command cannot stay asserted
+        // while the FB reports an error.
+        stDS402Drive.nDriveControl.3 := FALSE;
+        stDS402Drive.nDriveControl.4 := FALSE;
         IF NOT stMotionStage.bError THEN
             eStepState := E_MoveState.IDLING;
         END_IF

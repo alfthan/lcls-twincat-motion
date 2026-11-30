@@ -80,6 +80,9 @@ FOR nIter := 1 TO nActiveMotorCount DO
         astPositionState:=astPositionState[nIter],
         fbFFHWO:=fbFFHWO,
         bEnable:=bEnable AND NOT bMaintMode,
+        // Pass the explicit maintenance-mode command through: it is the only way the
+        // individual blocks may permit motion while the position limits are disabled.
+        bMaintMode:=bMaintMode,
         nGoalStateIndex:=nGoalStateIndex,
         eStatePMPSStatus:=eStatePMPSStatus,
         bTransitionAuthorized:=bTransitionAuthorized,

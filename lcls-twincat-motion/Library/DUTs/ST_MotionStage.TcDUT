@@ -110,7 +110,10 @@ STRUCT
     bReset: BOOL;
     // Used internally and by the IOC to start or stop a move
     bExecute: BOOL;
-    // Used by the IOC to disable an axis
+    // Used by the IOC to disable an axis.
+    // Safety-relevant enable, so it defaults to FALSE: the axis is de-energized on the
+    // first scan and motion requires an explicit enable instead of being permitted by
+    // default.
     {attribute 'pytmc' := '
         pv: PLC:bUserEnable
         io: io
@@ -119,7 +122,7 @@ STRUCT
         field: DESC Used to disable power entirely for an axis
         autosave_pass1: VAL
     '}
-    bUserEnable: BOOL := 1;
+    bUserEnable: BOOL := FALSE;
 
     (* Shortcut Commands *)
     // Start a move to fPosition with fVelocity
