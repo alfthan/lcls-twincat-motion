@@ -35,6 +35,13 @@ VAR_OUTPUT
       io: i
     '}
     eStateGet: E_EpicsInOut;
+    // TRUE while the last write to STATE:SET was a valid state request.
+    // FALSE while an invalid (non-E_EpicsInOut) value is being rejected.
+    {attribute 'pytmc' := '
+      pv: STATE:VALID
+      io: i
+    '}
+    bStateSetValid: BOOL;
 END_VAR
 VAR
     // Include the standard fb with blank pv pragma
@@ -43,6 +50,10 @@ VAR
     // The standard fb expects a full array of position states per motor
     astPositionState1: ARRAY[1..GeneralConstants.MAX_STATES] OF ST_PositionState;
     astPositionState2: ARRAY[1..GeneralConstants.MAX_STATES] OF ST_PositionState;
+    // Sanitizes the EPICS state command before it can reach the inner fb
+    fbStateSanitizer: FB_StateEnumSanitizer;
+    // The sanitized one-cycle command handed to the inner fb
+    eStateSanitized: E_EpicsInOut;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -67,6 +78,13 @@ astPositionState1[E_EpicsInOut.IN] := stIn1;
 astPositionState2[E_EpicsInOut.OUT] := stOut2;
 astPositionState2[E_EpicsInOut.IN] := stIn2;
 
+// The EPICS state command is never passed straight into the inner fb: it is validated
+// against E_EpicsInOut first, and a value outside of the enum is rejected instead of
+// becoming a state command. The validity of the request is published as STATE:VALID.
+fbStateSanitizer(eRaw:=eStateSet);
+bStateSetValid := fbStateSanitizer.bValid;
+eStateSanitized := fbStateSanitizer.eSanitized;
+
 // Call the main function block, passing our motors, states, and an enable
 fbPositionStatePMPS2D(
     fbFFHWO:=fbFFHWO,
@@ -75,7 +93,7 @@ fbPositionStatePMPS2D(
     astPositionState1:=astPositionState1,
     stMotionStage2:=stMotionStage2,
     astPositionState2:=astPositionState2,
-    eEnumSet:=eStateSet,
+    eEnumSet:=eStateSanitized,
     eEnumGet:=eStateGet,
     bEnableMotion:=TRUE,
     bEnableBeamParams:=TRUE,

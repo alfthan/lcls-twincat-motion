@@ -456,6 +456,9 @@
     <Compile Include="POUs\Motion\States\Helpers\FB_RawCountConverter.TcPOU">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="POUs\Motion\States\Helpers\FB_StateEnumSanitizer.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="POUs\Motion\States\Helpers\F_AtPositionState.TcPOU">
       <SubType>Code</SubType>
     </Compile>
@@ -682,6 +685,9 @@
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="Tests\FB_MotionBacklashCompensation_Test.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="Tests\FB_StateEnumSanitizer_Test.TcPOU">
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="Tests\FB_StatePMPSEnablesND_Test.TcPOU">

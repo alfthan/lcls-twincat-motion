@@ -19,6 +19,7 @@ VAR
     fb_NCErrorFFO_Test: FB_NCErrorFFO_Test;
     fb_StatePMPSEnables_Test: FB_StatePMPSEnables_Test;
     fb_PerMotorFFOND_Test: FB_PerMotorFFOND_Test;
+    fb_StateEnumSanitizer_Test: FB_StateEnumSanitizer_Test;
     fb_StatePMPSEnablesND_Test: FB_StatePMPSEnablesND_Test;
     fb_PositionStatePMPSND_Test: FB_PositionStatePMPSND_Test;
     fb_StateSetupHelper_Test: FB_StateSetupHelper_Test;

@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_StateEnumSanitizer" Id="{5ff764d6-8033-4808-9b70-485a13cecdc0}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_StateEnumSanitizer
+(*
+    Sanitizes one externally supplied state command before it becomes a position state request.
+
+    PURPOSE
+        A states block consumes its move request from an enum that a client writes over CA/PVA.
+        E_EpicsInOut is a non-strict UINT enum, so any value in 0..65535 can be written into it:
+        a value that is not a declared member (3 and up) is not stopped by the PLC and would
+        otherwise be handled as a real state command with no indication that it was invalid.
+        This block owns that path, per convention conv_4530b54b6234: nothing is handed on to a
+        states block unless it is a declared E_EpicsInOut member, and the validity of the
+        request is exposed next to the command.
+
+    USAGE
+        fbStateSanitizer: FB_StateEnumSanitizer;
+        // {attribute 'pytmc' := 'pv: STATE:SET / io: io'}
+        eStateSet: E_EpicsInOut;
+
+        fbStateSanitizer(eRaw := eStateSet);
+        fbPositionStatePMPS1D(
+            ...
+            eEnumSet := fbStateSanitizer.eSanitized,
+            ...
+        );
+        bStateSetValid := fbStateSanitizer.bValid; // publish next to STATE:SET
+
+        eRaw is consumed: after an accepted value it is reset to UNKNOWN, so the record reads
+        back the idle value and the same state can be requested again later on.
+
+    OBJECTIVES
+        - Only declared E_EpicsInOut members (UNKNOWN, OUT, IN) are trusted. Everything else is
+          rejected, so an out-of-range enum write can never become a state command.
+        - While a value is rejected the last trusted command is retained in eLastValid and the
+          validity output is FALSE. The command itself is de-asserted (UNKNOWN) instead of
+          replaying eLastValid: replaying the last trusted value would turn a bad write into an
+          unintended motion command and could interrupt an in-progress move.
+        - A rejected value is left on eRaw instead of being cleared, so the bad value and
+          bValid = FALSE stay visible in EPICS until a valid value replaces it.
+        - The block has no state machine and no latched error: one call per scan, one cycle of
+          latency, and trivially testable.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created for audit finding 31db1466 (the EPICS-exposed eStateSet was passed straight
+            into fbPositionStatePMPS1D as eEnumSet), convention conv_4530b54b6234.
+*)
+VAR_IN_OUT
+    // The externally supplied state command, typically the pytmc-packed STATE:SET enum input of
+    // an example states block. It is a one-cycle command: it is reset to UNKNOWN once accepted.
+    eRaw: E_EpicsInOut;
+END_VAR
+VAR_OUTPUT
+    // The state command to act on this cycle: eRaw while it is a valid member of E_EpicsInOut,
+    // UNKNOWN while a value is being rejected. It is never a value outside of the enum.
+    eSanitized: E_EpicsInOut;
+    // The last command that passed validation. Retained while a value is being rejected.
+    eLastValid: E_EpicsInOut;
+    // TRUE while eRaw holds a valid E_EpicsInOut member, FALSE while an invalid value is pending.
+    bValid: BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[
+// E_EpicsInOut is declared UNKNOWN := 0, OUT := 1, IN := 2 and is contiguous, so the membership
+// test is a range check against the highest declared member. UNKNOWN is a valid write: it means
+// "no request" and is accepted like any other member.
+bValid := eRaw <= E_EpicsInOut.IN;
+
+IF bValid THEN
+    eSanitized := eRaw;
+
+    // UNKNOWN is the idle value, not a trusted state: only real states are remembered.
+    IF eRaw <> E_EpicsInOut.UNKNOWN THEN
+        eLastValid := eRaw;
+    END_IF
+
+    // Consume the one-cycle command so the record reads back the idle value and the same state
+    // can be requested again later on.
+    eRaw := E_EpicsInOut.UNKNOWN;
+ELSE
+    // Reject: no command is issued, because replaying eLastValid would command an unintended move
+    // (and would interrupt an in-progress one). The rejected value is left on eRaw so the
+    // rejection stays visible in EPICS until it is replaced with a valid value.
+    eSanitized := E_EpicsInOut.UNKNOWN;
+END_IF
+]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

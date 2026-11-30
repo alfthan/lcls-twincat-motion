@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_StateEnumSanitizer_Test" Id="{150bd616-97e8-4303-b621-c1f563502f23}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_StateEnumSanitizer_Test EXTENDS FB_MotorTestSuite
+(*
+    Unit tests for FB_StateEnumSanitizer
+
+    This function block ensures that:
+    - A declared E_EpicsInOut member reaches the states block unchanged, is reported valid,
+      and is consumed off the raw input so the record reads back the idle value.
+    - UNKNOWN (the idle value) is accepted as "no request" and does not overwrite the
+      remembered last trusted state.
+    - A value that is not an E_EpicsInOut member is rejected: no command is produced, the
+      validity output goes FALSE, and the rejected value stays visible on the raw input.
+    - The last trusted state is retained while a value is rejected and is never replayed as a
+      command, so an out-of-range write cannot cause a move.
+    - A valid value written after a rejection is followed normally.
+
+    The sanitizer is a pure function of its input plus one remembered value, so each test
+    seeds its inputs explicitly and can run on every cycle the suite is invoked.
+*)
+VAR
+    // The sanitizer instance under test
+    fbSanitizer: FB_StateEnumSanitizer;
+    // Raw one-cycle command, connected to the sanitizer VAR_IN_OUT
+    eRaw: E_EpicsInOut;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[
+TestPassesValidStatesThrough();
+TestRejectsValuesOutsideOfTheEnum();
+TestFollowsValueAfterRejection();
+TestIdleValueKeepsLastTrustedState();
+]]></ST>
+    </Implementation>
+    <Method Name="TestPassesValidStatesThrough" Id="{58884656-05e0-4686-bb67-01ddbae78207}">
+      <Declaration><![CDATA[METHOD TestPassesValidStatesThrough
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestPassesValidStatesThrough');
+
+// A valid OUT request reaches the output and is reported valid
+eRaw := E_EpicsInOut.OUT;
+fbSanitizer(eRaw:=eRaw);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.OUT,
+    Actual:=fbSanitizer.eSanitized,
+    Message:='Valid OUT request was not passed through',
+);
+AssertTrue(
+    Condition:=fbSanitizer.bValid,
+    Message:='Valid OUT request was reported as invalid',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.OUT,
+    Actual:=fbSanitizer.eLastValid,
+    Message:='Last trusted state was not remembered',
+);
+// The accepted request is consumed so the record reads back the idle value
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.UNKNOWN,
+    Actual:=eRaw,
+    Message:='Accepted request was not consumed off the raw input',
+);
+
+// The same holds for a valid IN request
+eRaw := E_EpicsInOut.IN;
+fbSanitizer(eRaw:=eRaw);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.IN,
+    Actual:=fbSanitizer.eSanitized,
+    Message:='Valid IN request was not passed through',
+);
+AssertTrue(
+    Condition:=fbSanitizer.bValid,
+    Message:='Valid IN request was reported as invalid',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.IN,
+    Actual:=fbSanitizer.eLastValid,
+    Message:='Last trusted state was not updated by a valid request',
+);
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectsValuesOutsideOfTheEnum" Id="{3d43e354-e070-4c18-83f9-0057042db2bf}">
+      <Declaration><![CDATA[METHOD TestRejectsValuesOutsideOfTheEnum
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectsValuesOutsideOfTheEnum');
+
+// Seed a trusted state so we can prove that a rejection does not replay it as a command
+eRaw := E_EpicsInOut.OUT;
+fbSanitizer(eRaw:=eRaw);
+
+// The next value is not a member of E_EpicsInOut
+eRaw := 3;
+fbSanitizer(eRaw:=eRaw);
+AssertFalse(
+    Condition:=fbSanitizer.bValid,
+    Message:='Out-of-range state request was reported as valid',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.UNKNOWN,
+    Actual:=fbSanitizer.eSanitized,
+    Message:='Out-of-range state request was passed through as a command',
+);
+AssertEquals_UINT(
+    Expected:=3,
+    Actual:=eRaw,
+    Message:='Rejected value was cleared instead of being left visible in EPICS',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.OUT,
+    Actual:=fbSanitizer.eLastValid,
+    Message:='Last trusted state was lost while rejecting a value',
+);
+
+// The largest representable value of the UINT based enum is rejected as well
+eRaw := 65535;
+fbSanitizer(eRaw:=eRaw);
+AssertFalse(
+    Condition:=fbSanitizer.bValid,
+    Message:='Largest enum value was reported as valid',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.UNKNOWN,
+    Actual:=fbSanitizer.eSanitized,
+    Message:='Largest enum value was passed through as a command',
+);
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestFollowsValueAfterRejection" Id="{dfdc1b4f-b683-414b-8572-318571c4f1bf}">
+      <Declaration><![CDATA[METHOD TestFollowsValueAfterRejection
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestFollowsValueAfterRejection');
+
+// A valid value written after a rejection is followed normally
+eRaw := E_EpicsInOut.OUT;
+fbSanitizer(eRaw:=eRaw);
+
+eRaw := 4;
+fbSanitizer(eRaw:=eRaw);
+
+eRaw := E_EpicsInOut.IN;
+fbSanitizer(eRaw:=eRaw);
+AssertTrue(
+    Condition:=fbSanitizer.bValid,
+    Message:='Valid request after a rejection was not accepted',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.IN,
+    Actual:=fbSanitizer.eSanitized,
+    Message:='Valid request after a rejection was not passed through',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.IN,
+    Actual:=fbSanitizer.eLastValid,
+    Message:='Last trusted state was not updated after a rejection',
+);
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestIdleValueKeepsLastTrustedState" Id="{0f681a5a-f202-44a3-a1ec-640da3c91aba}">
+      <Declaration><![CDATA[METHOD TestIdleValueKeepsLastTrustedState
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestIdleValueKeepsLastTrustedState');
+
+// The idle value is a valid write and must not erase the last trusted state
+eRaw := E_EpicsInOut.IN;
+fbSanitizer(eRaw:=eRaw);
+
+eRaw := E_EpicsInOut.UNKNOWN;
+fbSanitizer(eRaw:=eRaw);
+AssertTrue(
+    Condition:=fbSanitizer.bValid,
+    Message:='Idle value was reported as invalid',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.UNKNOWN,
+    Actual:=fbSanitizer.eSanitized,
+    Message:='Idle value did not produce a no-request command',
+);
+AssertEquals_UINT(
+    Expected:=E_EpicsInOut.IN,
+    Actual:=fbSanitizer.eLastValid,
+    Message:='Idle value erased the last trusted state',
+);
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>
