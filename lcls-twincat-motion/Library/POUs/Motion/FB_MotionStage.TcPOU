@@ -235,9 +235,13 @@ fbDriveVirtual(En:=TRUE,
     Axis:=stMotionStage.Axis);
 
 // Some custom home handling
+// bReset is the acknowledge for a latched homing fault: releasing bExecHome no
+// longer clears it. stMotionStage.bReset is still set here; the reset block near
+// the end of this program clears the flag later in the same scan.
 fbMotionHome(
     stMotionStage:=stMotionStage,
-    bExecute:=bExecHome);
+    bExecute:=bExecHome,
+    bReset:=stMotionStage.bReset);
 
 // Update status again after the move starts or stops
 stMotionStage.Axis.ReadStatus();

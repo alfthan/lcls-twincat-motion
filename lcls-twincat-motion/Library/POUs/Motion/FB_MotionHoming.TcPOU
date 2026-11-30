@@ -2,11 +2,35 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MotionHoming" Id="{89795143-e01c-4e96-8d50-67b6176895fe}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MotionHoming
+(*
+    Home a single axis using the procedure requested in stMotionStage.nHomingMode.
+
+    Usage:
+        Call every scan with the bExecute input derived from a rising-edge command
+        (bExecute := bExecHome in FB_MotionStage). bBusy/bDone/bError describe the
+        current or most recent homing procedure.
+
+    Objectives:
+        - Search for the home switch in both directions and set the home position.
+        - Report failures through bError/nErrorID.
+        - Keep bError/nErrorID latched once set. The fault is cleared only by a
+          rising edge on bReset (the acknowledge), never by the falling edge of
+          bExecute, so a homing fault cannot be hidden by releasing the command.
+
+    History:
+        Initial author/date not recorded in the code base.
+        Audit finding #1326 (2026-11-30): the block used to clear bError whenever
+        bExecute was false; that reset-on-execute logic was removed and an explicit
+        bReset acknowledge input added, so the fault now stays latched.
+*)
 VAR_IN_OUT
     stMotionStage: ST_MotionStage;
 END_VAR
 VAR_INPUT
+    // Start a homing procedure on the rising edge
     bExecute: BOOL;
+    // Acknowledge: a rising edge clears a latched bError/nErrorID
+    bReset: BOOL;
 END_VAR
 VAR_OUTPUT
     bBusy: BOOL;
@@ -19,6 +43,7 @@ VAR
     fbJog: MC_Jog;
     rtExec: R_TRIG;
     ftExec: F_TRIG;
+    rtReset: R_TRIG;
     nHomeStateMachine: INT := IDLE;
     nStateAfterStop: INT;
     nMoves: INT;
@@ -54,9 +79,12 @@ END_VAR]]></Declaration>
 fbSetPos.Options.ClearPositionLag := TRUE;
 rtExec(CLK:=bExecute);
 ftExec(CLK:=bExecute);
+rtReset(CLK:=bReset);
 
-bError R= NOT bExecute;
-IF NOT bError THEN
+// The fault is latched: only an explicit acknowledge (rising edge on bReset) clears it.
+// Dropping bExecute must not dismiss a homing fault.
+IF rtReset.Q THEN
+    bError := FALSE;
     nErrorID := 0;
 END_IF
 
@@ -110,13 +138,12 @@ IF bMove THEN
                 Axis:=stMotionStage.Axis,
                 JogForward:=FALSE,
                 JogBackwards:=FALSE);
-            IF rtExec.Q THEN
+            // A latched fault blocks a new homing command until it is acknowledged
+            IF rtExec.Q AND NOT bError THEN
                 nHomeStateMachine := NEXT_MOVE;
                 nMoves := 0;
                 bDone := FALSE;
                 bBusy := TRUE;
-                bError := FALSE;
-                nErrorID := 0;
                 bInterrupted := FALSE;
             END_IF
         // Figure out whether to move forward, move backward, or give up
@@ -231,13 +258,21 @@ IF bMove THEN
                 nStateAfterStop := FINAL_SETPOS;
             END_IF
         FINAL_SETPOS:
-            fbSetPos(
-                Axis:=stMotionStage.Axis,
-                Execute:=TRUE,
-                Position:=stMotionStage.fHomePosition);
+            IF bError THEN
+                // The fault is latched: a failed homing must not be reported as done and must
+                // not overwrite the axis position with the configured home position. Only the
+                // bReset acknowledge clears bError, after which a new homing can be started.
+                bBusy := FALSE;
+                bDone := FALSE;
+            ELSE
+                fbSetPos(
+                    Axis:=stMotionStage.Axis,
+                    Execute:=TRUE,
+                    Position:=stMotionStage.fHomePosition);
+                bBusy := FALSE;
+                bDone := TRUE;
+            END_IF
             nHomeStateMachine := IDLE;
-            bBusy := FALSE;
-            bDone := TRUE;
         ERROR:
             bError := TRUE;
             nErrorID := fbJog.ErrorID;
