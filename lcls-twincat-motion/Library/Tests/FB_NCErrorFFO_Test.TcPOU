@@ -19,6 +19,12 @@ VAR
     fbNCErrorFFO: FB_NCErrorFFO;
     fbEncErrorFFO: FB_EncErrorFFO;
 
+    // Standalone instances for the bTripped latch test: the fabricated stage is
+    // never driven by FB_MotionStage so the test needs no real NC axis.
+    stLatchStage: ST_MotionStage;
+    fbLatchNCErrorFFO: FB_NCErrorFFO;
+    fbLatchFFHWO: FB_HardwareFFOutput := (bAutoReset := TRUE);
+
     nTestCounter: UINT;
     bOneTestDone: BOOL;
     tonTimer: TON;
@@ -45,6 +51,7 @@ fbFFHWO.EvaluateOutput();
 
 TestNC(0);
 TestEnc(1);
+TestTripLatch(2);
 
 IF bOneTestDone THEN
     bOneTestDone := FALSE;
@@ -200,6 +207,108 @@ IF tonTimer.Q OR (NOT fbFFHWO.q_xFastFaultOut AND stMotionStage.nErrorId = 16#45
     bOneTestDone := TRUE;
     TEST_FINISHED();
 END_IF
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestTripLatch" Id="{d7e3c800-290d-4c8a-9912-c29c23be7673}">
+      <Declaration><![CDATA[METHOD TestTripLatch
+(*
+    Verify that the bTripped output latches until it is acknowledged.
+
+    A fabricated ST_MotionStage is used here so that the latch logic can be
+    checked in a few PLC cycles without waiting on a real NC axis. The fast
+    fault output is configured for auto-reset so that only bTripped is under
+    test: the flag must stay TRUE after the NC error clears and may only be
+    cleared by bReset, asserted from the known-safe state.
+*)
+VAR_INPUT
+    nTestID: UINT;
+END_VAR
+VAR_INST
+    nLatchState: UINT;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[
+TEST('TestTripLatch');
+IF nTestCounter <> nTestID THEN
+    RETURN;
+END_IF
+
+CASE nLatchState OF
+    0:
+        // No NC error. The initial bReset brings the non-auto-resetting fast
+        // fault up in a beam permitted state, so that only the bTripped latch
+        // is under test from here on.
+        stLatchStage.sName := 'LatchTestMotor';
+        stLatchStage.bError := FALSE;
+        stLatchStage.nErrorId := 0;
+        fbLatchNCErrorFFO(
+            stMotionStage:=stLatchStage,
+            fbFFHWO:=fbLatchFFHWO,
+            bReset:=TRUE,
+        );
+        fbLatchFFHWO.EvaluateOutput();
+        AssertFalse(
+            fbLatchNCErrorFFO.bTripped,
+            'Tripped without an NC error',
+        );
+        AssertTrue(
+            fbLatchFFHWO.q_xFastFaultOut,
+            'Faulted the FFO without an NC error',
+        );
+        nLatchState := 1;
+    1:
+        // An NC error in range must latch the block as tripped
+        stLatchStage.bError := TRUE;
+        stLatchStage.nErrorId := 16#4550; // Position lag monitoring error code
+        fbLatchNCErrorFFO(
+            stMotionStage:=stLatchStage,
+            fbFFHWO:=fbLatchFFHWO,
+        );
+        fbLatchFFHWO.EvaluateOutput();
+        AssertTrue(
+            fbLatchNCErrorFFO.bTripped,
+            'Did not trip on an NC error',
+        );
+        AssertFalse(
+            fbLatchFFHWO.q_xFastFaultOut,
+            'Did not fault the FFO on an NC error',
+        );
+        nLatchState := 2;
+    2:
+        // The NC error clears on its own: bTripped must stay latched
+        stLatchStage.bError := FALSE;
+        stLatchStage.nErrorId := 0;
+        fbLatchNCErrorFFO(
+            stMotionStage:=stLatchStage,
+            fbFFHWO:=fbLatchFFHWO,
+        );
+        fbLatchFFHWO.EvaluateOutput();
+        AssertTrue(
+            fbLatchNCErrorFFO.bTripped,
+            'bTripped cleared without an acknowledge',
+        );
+        nLatchState := 3;
+    3:
+        // Acknowledge from the known-safe state: this clears the latch
+        fbLatchNCErrorFFO(
+            stMotionStage:=stLatchStage,
+            fbFFHWO:=fbLatchFFHWO,
+            bReset:=TRUE,
+        );
+        fbLatchFFHWO.EvaluateOutput();
+        AssertFalse(
+            fbLatchNCErrorFFO.bTripped,
+            'bTripped did not clear on acknowledge',
+        );
+        AssertTrue(
+            fbLatchFFHWO.q_xFastFaultOut,
+            'FFO did not recover on acknowledge',
+        );
+        nLatchState := 0;
+        bOneTestDone := TRUE;
+        TEST_FINISHED();
+END_CASE
 ]]></ST>
       </Implementation>
     </Method>

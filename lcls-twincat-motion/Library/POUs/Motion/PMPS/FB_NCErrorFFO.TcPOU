@@ -26,6 +26,13 @@
 
     To configure multiple ranges, simply use multiple instances of this
     function block.
+
+    bTripped is latched: it is set as soon as the monitored NC error appears and
+    it stays set when the NC error disappears, so nearby code cannot see the
+    fault go away before it has been acknowledged. It clears only from a
+    known-safe state (no active NC error in range) and only when the fault is
+    acknowledged with bReset. bAutoReset is the explicit opt-in for the old
+    non-latching behavior, matching FB_FastFault.i_xAutoReset.
 *)
 VAR_IN_OUT
     // Motion stage to monitor
@@ -47,6 +54,7 @@ VAR_INPUT
 END_VAR
 VAR_OUTPUT
     // Quick way for nearby code to check if this block has tripped the FFO.
+    // Latched: stays TRUE after the NC error clears, until acknowledged with bReset.
     bTripped: BOOL;
     // Error code sent to PMPS. Is always 16#20XX, where XX is the first two hex in the NC error.
     nErrorTypeCode: UINT;
@@ -56,6 +64,9 @@ VAR
     stBeamParams: ST_BeamParams;
     fbFF: FB_FastFault;
     rtTrip: R_TRIG;
+    // Raw (unlatched) trip condition from the motion stage. May drop out on its
+    // own as soon as the NC clears the error; bTripped is the latched version.
+    bTripCondition: BOOL;
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -69,12 +80,27 @@ END_VAR
     bInit := TRUE;
 END_IF
 
-bTripped := stMotionStage.bError AND stMotionStage.nErrorId >= nLowErrorId AND stMotionStage.nErrorId <= nHighErrorId;
-rtTrip(CLK:=bTripped);
+// Raw trip condition: an NC error inside the range that we monitor.
+// This is allowed to drop out on its own, but bTripped must not.
+bTripCondition := stMotionStage.bError
+    AND stMotionStage.nErrorId >= nLowErrorId
+    AND stMotionStage.nErrorId <= nHighErrorId;
+rtTrip(CLK:=bTripCondition);
 IF rtTrip.Q THEN
     nErrorTypeCode := E_MotionFFType.LOW_RESERVED_NC + UDINT_TO_UINT(SHR(stMotionStage.nErrorId, 8));
     nErrorTypeCode := MIN(nErrorTypeCode, E_MotionFFType.HIGH_RESERVED_NC);
 END_IF
+
+// Latch the trip flag so the fault does not appear to clear on its own.
+// It is set on the trip condition and only cleared from a known-safe state
+// (no active trip condition) once it has been acknowledged, either by bReset
+// or by the caller's explicit non-latching opt-in bAutoReset.
+IF bTripCondition THEN
+    bTripped := TRUE;
+ELSIF bReset OR bAutoReset THEN
+    bTripped := FALSE;
+END_IF
+
 fbFF(i_xOK := NOT bTripped,
      i_xReset := bReset,
      i_xAutoReset := bAutoReset,
