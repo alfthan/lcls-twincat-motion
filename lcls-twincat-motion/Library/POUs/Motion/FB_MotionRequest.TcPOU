@@ -7,6 +7,15 @@
     This exists to manage situations where different bits of code may need to move the same motor.
     With just the ST_MotionStage/FB_MotionStage setup it is possible for two function blocks to
     fight with and interfere with each other and with the EPICS commands.
+
+    The move starts on the rising edge of bExecute only and bExecute/bReset are dropped again
+    as soon as the move completes, the caller drops bExecute, or the reset has been handled.
+    bDone and bError stay latched until they are acknowledged by a new request or a reset.
+
+    History:
+    2026-11-30 - Turn the execute into a one-shot request, abort on the falling edge, and
+                 clear the forwarded bExecute/bReset instead of leaving them asserted
+                 (audit finding 845).
 *)
 VAR_IN_OUT
     // Motor to move
@@ -41,10 +50,20 @@ VAR_OUTPUT
     bDone: BOOL;
 END_VAR
 VAR
+    // Rising edge of bExecute: creates a request
     rtExec: R_TRIG;
+    // Falling edge of bExecute: cancels a pending request and stops the active move
     ftExec: F_TRIG;
+    // Rising edge of bReset
     rtReset: R_TRIG;
+    // Falling edge of the stage busy flag
     ftBusy: F_TRIG;
+    // TRUE while our reset is being forwarded to the stage
+    bResetForwarded: BOOL;
+    // A request that has not been picked up by the state machine yet. It survives
+    // until it is started or until bExecute is dropped, so a rising edge that
+    // arrives while we are still stopping the previous move is not lost.
+    bReqPending: BOOL;
     nState: UINT := 0;
     bMyMove: BOOL;
     bCausedError: BOOL;
@@ -68,10 +87,31 @@ END_VAR
 ftExec(CLK:=bExecute);
 rtReset(CLK:=bReset);
 
+// Only a rising edge of bExecute can create a request, and a request is only ever
+// consumed once, so a held bExecute cannot cause repeated moves. A request that
+// arrives while we are still stopping an earlier move is kept here instead of
+// being lost with the edge.
+IF rtExec.Q THEN
+    bReqPending := TRUE;
+END_IF
+IF ftExec.Q THEN
+    bReqPending := FALSE;
+END_IF
+
 // Go back to INIT state on reset
 IF rtReset.Q THEN
     nState := INIT;
     stMotionStage.bReset := TRUE;
+    bResetForwarded := TRUE;
+    // Nothing is forwarded while we reset, and the request in flight is abandoned
+    stMotionStage.bExecute := FALSE;
+    bMyMove := FALSE;
+    bReqPending := FALSE;
+ELSIF bResetForwarded AND NOT stMotionStage.bError THEN
+    // The reset we forwarded has been serviced: drop it so that a later reset can
+    // produce a new rising edge again. Only a reset we own is released here.
+    stMotionStage.bReset := FALSE;
+    bResetForwarded := FALSE;
 END_IF
 IF rtExec.Q OR ftExec.Q THEN
     bDone := FALSE;
@@ -88,14 +128,18 @@ CASE nState OF
     // Normal "waiting for move command" state
     WAIT_EXEC:
         bMyMove := FALSE;
-        // Looking for a rising edge on bExecute
-        IF rtExec.Q THEN
+        // Pick up the next request that has not been started yet
+        IF bReqPending THEN
+            bReqPending := FALSE;
             bDone := FALSE;
             nState := PICK_REQUEST;
         END_IF
     // Decide how to handle the request
     PICK_REQUEST:
-        IF stMotionStage.bBusy THEN
+        IF NOT bExecute THEN
+            // The caller dropped the request before we started moving
+            nState := WAIT_EXEC;
+        ELSIF stMotionStage.bBusy THEN
             CASE enumMotionRequest OF
                 E_MotionRequest.WAIT:
                     nState := WAIT_OTHER_MOVE;
@@ -111,7 +155,10 @@ CASE nState OF
         END_IF
     // Watch the other move, then see if it's our turn
     WAIT_OTHER_MOVE:
-        IF NOT stMotionStage.bBusy THEN
+        IF NOT bExecute THEN
+            // Abort: the caller dropped the request while another move was running
+            nState := WAIT_EXEC;
+        ELSIF NOT stMotionStage.bBusy THEN
             // Try to pick request again next cycle once the move is over
             nState := PICK_REQUEST;
         END_IF
@@ -119,7 +166,12 @@ CASE nState OF
     STOP_OTHER_MOVE:
         stMotionStage.bExecute := FALSE;
         IF NOT stMotionStage.bBusy THEN
-            nState := START_MOVE;
+            IF bExecute THEN
+                nState := START_MOVE;
+            ELSE
+                // Abort: the caller dropped the request while we were stopping the other move
+                nState := WAIT_EXEC;
+            END_IF
         END_IF
     // Set the correct values on ST_MotionStage to start a new absolute move
     START_MOVE:
@@ -130,6 +182,9 @@ CASE nState OF
         stMotionStage.fVelocity := fVel;
         stMotionStage.fAcceleration := fAcc;
         stMotionStage.fDeceleration := fDec;
+        // Prime the busy edge detector so a stale edge from the previous move
+        // cannot end this move before it has started
+        ftBusy(CLK:=stMotionStage.bBusy);
         nState := WAIT_MY_MOVE;
     // Watch our ongoing move, look for the move to end or requests to stop the move from this FB
     WAIT_MY_MOVE:
@@ -149,11 +204,16 @@ CASE nState OF
         END_IF
     // Pick out the bDone state and return to waiting
     DONE_MOVING:
+        // Deassert the forwarded execute: a finished move must not leave the stage
+        // execute asserted, or the next request would never see a rising edge
+        stMotionStage.bExecute := FALSE;
         bDone := stMotionStage.bDone;
         nState := WAIT_EXEC;
     // Lock us into the error state until the FB is reset
     ERROR:
         bMyMove := FALSE;
+        // No command is forwarded while we are latched in the error state
+        stMotionStage.bExecute := FALSE;
 END_CASE
 
 // Transition to the ERROR state if applicable
@@ -170,7 +230,8 @@ INIT, WAIT_EXEC, ERROR:
     bBusy := FALSE;
 ELSE
     bBusy := TRUE;
-END_CASE]]></ST>
+END_CASE
+]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

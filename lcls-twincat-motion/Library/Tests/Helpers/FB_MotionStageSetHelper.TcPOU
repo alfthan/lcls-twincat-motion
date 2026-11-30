@@ -2,6 +2,23 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MotionStageSetHelper" Id="{a6e3baa8-89ca-4587-9e8c-708eb7f80452}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MotionStageSetHelper
+(*
+    Set an stMotionStage to a start position, for use in a unit test.
+
+    The command starts on the rising edge of bExecute only: the stage is reset, then
+    MC_SetPosition is issued exactly once and held until it completes. Dropping
+    bExecute aborts the command and deasserts everything this FB forwarded to the
+    stage, while bSetDone and bError stay latched until the next rising edge of
+    bExecute acknowledges them.
+
+    The motion stage should have its own FB_MotionStage or some stand-in for it
+    running outside of this FB.
+
+    History:
+    2026-11-30 - Derive the command from a one-shot rising edge of bExecute instead of
+                 toggling MC_SetPosition from its own output, abort on the falling edge,
+                 and hold Done/Error until acknowledged (audit findings 1365/863).
+*)
 VAR_INPUT
     // Begin on rising edge, stop on falling edge.
     bExecute: BOOL;
@@ -14,52 +31,99 @@ END_VAR
 VAR_OUTPUT
     // Goes to TRUE once the motor has no errors and is deactivated.
     bResetDone: BOOL;
-    // Goes to TRUE once the set position completes.
+    // Goes to TRUE once the set position completes. Held until the next bExecute.
     bSetDone: BOOL;
+    // Goes to TRUE if the set position fails. Held until the next bExecute.
+    bError: BOOL;
+    // The error code that goes with bError
+    nErrorId: UDINT;
 END_VAR
 VAR
+    // Rising edge of bExecute: starts a new request
     rtExec: R_TRIG;
+    // Falling edge of bExecute: aborts the active request
+    ftExec: F_TRIG;
+    // TRUE while a request from bExecute is in flight
+    bActive: BOOL;
+    // Latched MC_SetPosition execute request: only MC_SetPosition itself may clear it
+    bSetPosReq: BOOL;
     mcSetPos: MC_SetPosition;
     stSetPositionOptions : ST_SetPositionOptions;
 END_VAR
 ]]></Declaration>
     <Implementation>
       <ST><![CDATA[
+// A request only ever starts on the rising edge of bExecute: it is never derived
+// from the current state of the outputs, so an idle FB cannot command the axis.
 rtExec(CLK:=bExecute);
+ftExec(CLK:=bExecute);
 
 IF rtExec.Q THEN
+    // Acknowledge the previous Done/Error and start from a known state
+    bActive := TRUE;
+    bResetDone := FALSE;
+    bSetDone := FALSE;
+    bError := FALSE;
+    nErrorId := 0;
+    bSetPosReq := FALSE;
+    // Reset the stage before doing anything else
     stMotionStage.bReset := TRUE;
     stMotionStage.bEnable := FALSE;
     stMotionStage.nEnableMode := E_StageEnableMode.NEVER;
-    mcSetPos(
-        Axis:=stMotionStage.Axis,
-        Execute:=FALSE
-    );
-    bResetDone := FALSE;
-    bSetDone := FALSE;
 END_IF
 
-bResetDone := NOT stMotionStage.bError AND NOT stMotionStage.bBusy;
-
-IF bResetDone THEN
+IF ftExec.Q THEN
+    // Falling edge: abandon the request and deassert everything we forwarded
+    bActive := FALSE;
+    bSetPosReq := FALSE;
     stMotionStage.bReset := FALSE;
 END_IF
 
-IF NOT bSetDone THEN
-    stMotionStage.bEnable := FALSE;
-    IF stMotionStage.Axis.NcToPlc.ActPos <> fStartPosition THEN
-        stSetPositionOptions.ClearPositionLag := TRUE;
-        mcSetPos(
-            Axis:=stMotionStage.Axis,
-            Execute:=NOT mcSetPos.Execute,
-            Position:=fStartPosition,
-            Mode:=FALSE,
-            Options:=stSetPositionOptions,
-            Done=>
-        );
+// Reset phase: keep the reset forwarded until the stage is idle and error-free,
+// then drop it so that a later request can use the same edge again.
+IF bActive THEN
+    bResetDone := NOT stMotionStage.bError AND NOT stMotionStage.bBusy;
+    IF bResetDone THEN
+        stMotionStage.bReset := FALSE;
     ELSE
-        bSetDone := TRUE;
+        stMotionStage.bEnable := FALSE;
     END_IF
+END_IF
+
+// Set-position phase: only while the request is active, only after the reset has
+// been serviced, and only until the command completes.
+IF bActive AND bResetDone AND NOT bSetDone AND NOT bError THEN
+    stMotionStage.bEnable := FALSE;
+    IF stMotionStage.Axis.NcToPlc.ActPos = fStartPosition THEN
+        // Already at the start position, or MC_SetPosition landed us on it
+        bSetDone := TRUE;
+        bSetPosReq := FALSE;
+    ELSE
+        stSetPositionOptions.ClearPositionLag := TRUE;
+        bSetPosReq := TRUE;
+    END_IF
+END_IF
+
+// One MC_SetPosition call per cycle, driven from a latched request level so that
+// the block only ever sees a single FALSE->TRUE transition per command instead of
+// being toggled by its own output state.
+mcSetPos(
+    Axis:=stMotionStage.Axis,
+    Execute:=bSetPosReq,
+    Position:=fStartPosition,
+    Mode:=FALSE,
+    Options:=stSetPositionOptions
+);
+
+IF mcSetPos.Done THEN
+    bSetDone := TRUE;
+    bSetPosReq := FALSE;
+ELSIF mcSetPos.Error THEN
+    // Keep the error latched until the next request acknowledges it, and stop
+    // commanding the axis so a failing set position is not retried forever.
+    bError := TRUE;
+    nErrorId := mcSetPos.ErrorID;
+    bSetPosReq := FALSE;
 END_IF
 ]]></ST>
     </Implementation>
