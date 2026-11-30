@@ -3,9 +3,26 @@
   <POU Name="FB_MotionBacklashCompensation_Test" Id="{faf56d99-8176-49bc-9b07-ea34ff60af35}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MotionBacklashCompensation_Test EXTENDS TcUnit.FB_TestSuite
 (*
-    Test  FB_MotionStage backlash compensation functionalities.
-    - The Test capture the status of the backhash FB during homing  expected to be disabled
-    - The  status and value of backlash compensation in either direction of set correction
+    Test FB_MotionStage backlash compensation functionalities.
+
+    Genuine coverage:
+    - The user enable (stMotionStage.bUserBacklashEn) is set TRUE *before* homing
+      starts, so the "no backlash compensation while homing" check is not vacuous:
+      the user has asked for compensation, and FB_MotionBacklashCompensation has to
+      gate it off from its bHoming input (bBacklashCompEnable R= bHoming).
+      stMotionStage.bBacklashStatus is OR-latched over the whole homing move, so a
+      single scan of enabled compensation during homing is caught.
+    - An assertion on bBacklashCompensationHomeUserEn proves that the user enable
+      really was set while homing was running, so the check above can not silently
+      become vacuous again.
+    - stMotionStage.bBacklashStatus is asserted TRUE during an absolute move.
+    - The correction actually applied is read from
+      (ActPos - ActPosWithoutPosCorrection) for both backlash signs:
+        positive backlash (fBacklash := +4.0): 0.0 moving forward, +4.0 reversing.
+        negative backlash (fBacklash := -4.0): 0.0 moving backward, -4.0 reversing.
+
+    The sequence is bounded by a 5 s watchdog (tonTestTimer): if the moves do not
+    finish, the test still evaluates the assertions collected so far and ends.
 *)
 VAR
     fbMotorTestSuite 	: FB_MotorTestSuite;
@@ -31,6 +48,8 @@ bLimitBackward : BOOL := TRUE;
 bLimitForward  : BOOL := TRUE;
 bBacklashCompensationHomeExp  : BOOL:=FALSE;
 bBacklashCompensationHomeStatus  : BOOL;
+bBacklashCompensationHomeUserEn  : BOOL;
+bBacklashCompensationHomeUserEnExp  : BOOL:=TRUE;
 bBacklashCompensationStatus  : BOOL;
 bBacklashCompensationStatusExp: BOOL:=TRUE;
 // Positive compensation
@@ -53,6 +72,9 @@ END_VAR
 CASE uStates OF
 
     10:
+        // User enables backlash compensation up front, so that the "disabled
+        // during homing" assertion can not pass just because the user enable is off.
+        stMotionStage.bUserBacklashEn:=TRUE;
         //  start homming and get backalsh status.
         stMotionStage.bHomeCmd := TRUE;
         tonHomeSwitchSim.IN:=TRUE;
@@ -60,8 +82,15 @@ CASE uStates OF
         uStates := 20;
     20:
         IF stMotionStage.bBusy THEN
-            // Homing is done without any backlash compensation
-            bBacklashCompensationHomeStatus := stMotionStage.bBacklashStatus;
+            // Homing is done without any backlash compensation, even though the
+            // user asked for it. OR-latch so that a single enabled scan is caught
+            // instead of being overwritten by the next one.
+            bBacklashCompensationHomeStatus :=
+                bBacklashCompensationHomeStatus OR stMotionStage.bBacklashStatus;
+            // Remember that the user enable was on, so the assertion below can
+            // prove that the homing check was really exercised.
+            bBacklashCompensationHomeUserEn :=
+                bBacklashCompensationHomeUserEn OR stMotionStage.bUserBacklashEn;
         END_IF
 
         // Homming busy, simualte a state change in the backward (homing switch) switch
@@ -82,7 +111,8 @@ CASE uStates OF
             uStates := 40;
         END_IF
     40:
-        // simualte a user enabled for backlash compensation
+        // Backlash compensation stays user-enabled (it was set before homing).
+        // It is no longer gated by bHoming, so it has to become active now.
         stMotionStage.bUserBacklashEn:=TRUE;
         // Positive backlash compensation
         stMotionStage.fBacklash:=4;
@@ -172,6 +202,7 @@ fbMotionStage(stMotionStage := stMotionStage);
 
 // watchdog timer: override state machine and complete tests
 IF tonTestTimer.Q OR (uStates = 130) THEN
+        AssertEquals ( Expected:=bBacklashCompensationHomeUserEnExp, Actual:=bBacklashCompensationHomeUserEn , Message:='Error:Backlash compensation user enable not set during homing: disable during homing not exercised');
         AssertEquals ( Expected:=bBacklashCompensationHomeExp, Actual:=bBacklashCompensationHomeStatus , Message:='Error:Backlash compensation enable in while homming');
         AssertEquals ( Expected:=bBacklashCompensationStatusExp, Actual:=bBacklashCompensationStatus , Message:='Error:Backlash compensation disabled in absolute move mode');
         AssertEquals_LREAL ( Expected:=bBacklashCompensationNotAct, Actual:=bBacklashCompensationPosFwd , Delta:=0.0, Message:='Error: Positive compensation enabled: Not compensation must be applied');
