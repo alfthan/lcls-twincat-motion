@@ -120,7 +120,7 @@ ffBeamParamsOk.i_xAutoReset := bBPOKAutoReset;
 ffBeamParamsOk(
     i_DevName:=stMotionStage.sName,
     i_Desc:='Beam parameter mismatch',
-    i_TypeCode:=16#1000,
+    i_TypeCode:=E_MotionFFType.STOPPER_FAULT, // Legacy type code, kept unchanged in this obsolete block
     io_fbFFHWO:=fbFFHWO);
 
 // Trip the beam for zero-rate states. This is a PMPS training wheel and should ultimately be removed.
@@ -130,7 +130,7 @@ ffZeroRate(
     i_xAutoReset := TRUE,
     i_DevName := stMotionStage.sName,
     i_Desc := 'Device requesting zero rate',
-    i_TypeCode := 16#1001,
+    i_TypeCode := E_MotionFFType.ZERO_RATE,
     io_fbFFHWO := fbFFHWO);
 
 // Trip the beam for BPTM timeouts if we want to move
@@ -141,7 +141,7 @@ ffBPTMTimeoutAndMove.i_xReset R= NOT ffBPTMTimeoutAndMove.i_xOK;
 ffBPTMTimeoutAndMove(
     i_DevName := stMotionStage.sName,
     i_Desc := 'BPTM Timeout',
-    i_TypeCode := 16#1002,
+    i_TypeCode := E_MotionFFType.BPTM_TIMEOUT,
     io_fbFFHWO := fbFFHWO);
 
 // Trip the beam for BPTM Errors
@@ -151,7 +151,7 @@ ffBPTMError.i_xReset R= NOT ffBPTMError.i_xOK;
 ffBPTMError(
     i_DevName := stMotionStage.sName,
     i_Desc := 'BPTM error, state transition failed',
-    i_TypeCode := 16#1003,
+    i_TypeCode := E_MotionFFType.BPTM_ERROR,
     io_fbFFHWO := fbFFHWO);
 
 // Trip the beam for maintenance mode
@@ -160,7 +160,7 @@ ffMaint(
     i_xAutoReset := TRUE,
     i_DevName := stMotionStage.sName,
     i_Desc := 'Device is in maintenance mode',
-    i_TypeCode := 16#1004,
+    i_TypeCode := E_MotionFFType.MAINT_MODE,
     io_fbFFHWO := fbFFHWO);
 
 // Trip the beam for unknown state
@@ -169,7 +169,7 @@ ffUnknown(
     i_xAutoReset := TRUE,
     i_DevName := stMotionStage.sName,
     i_Desc := 'Unknown position between moves',
-    i_TypeCode := 16#1005,
+    i_TypeCode := E_MotionFFType.NOT_A_STATE,
     io_fbFFHWO := fbFFHWO);]]></ST>
       </Implementation>
     </Action>
