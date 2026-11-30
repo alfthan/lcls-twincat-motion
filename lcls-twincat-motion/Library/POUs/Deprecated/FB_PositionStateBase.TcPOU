@@ -131,6 +131,16 @@ IF NOT bInit THEN
     goalState := 0;
 END_IF
 
+// Validate the externally supplied reference before we dereference it.
+// An unwired VAR_IN_OUT would cause a runtime fault, so latch an error and exit early.
+IF NOT __ISVALIDREF(stMotionStage) THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.INVALID;
+    sErrorMessage := 'stMotionStage VAR_IN_OUT reference is not valid';
+    bBusy := FALSE;
+    RETURN;
+END_IF
+
 // All state internal handlers
 FOR nIndex := 1 TO GeneralConstants.MAX_STATES DO
     IF arrStates[nIndex].bValid THEN
@@ -148,6 +158,28 @@ FOR nIndex := 1 TO GeneralConstants.MAX_STATES DO
         getState := nIndex;
     END_IF
 END_FOR
+
+// Validate the externally supplied state index before using it to index arrStates.
+// Legal requests are 0 (no move requested) and 1..GeneralConstants.MAX_STATES for a
+// state that has been marked valid. Anything else is rejected with a latched error
+// instead of being allowed to index arrStates out of bounds.
+// Note: the bValid check is in a nested IF on purpose, because AND does not
+// necessarily short-circuit and arrStates[0] is out of bounds.
+IF setState < 0 OR setState > GeneralConstants.MAX_STATES THEN
+    bError := TRUE;
+    nErrorId := E_LCLSMotionError.INVALID;
+    sErrorMessage := 'Requested state index is out of range';
+    setState := 0;
+    goalState := 0;
+ELSIF setState <> 0 THEN
+    IF NOT arrStates[setState].bValid THEN
+        bError := TRUE;
+        nErrorId := E_LCLSMotionError.INVALID;
+        sErrorMessage := CONCAT('Requested state is not valid: ', arrStates[setState].sName);
+        setState := 0;
+        goalState := 0;
+    END_IF
+END_IF
 
 // Use the changing set pv as a rising-edge trigger
 IF setState <> goalState THEN
@@ -172,6 +204,9 @@ END_IF
 
 // Pick the correct goal structure or Unknown
 IF goalState = 0 THEN
+    stGoal := stUnknown;
+ELSIF goalState < 0 OR goalState > GeneralConstants.MAX_STATES THEN
+    // Not reachable: goalState is range checked above. Never index arrStates out of bounds.
     stGoal := stUnknown;
 ELSE
     stGoal := arrStates[goalState];
