@@ -151,7 +151,10 @@ fbSut(
 );
 
 // The PV change alone must drive the DS402 mode to open-loop step mode.
-AssertTrue(stDrive.nModeOfOperation = E_MCS2OpMode.CALIBRATE, 'PV STEP should switch drive to MCS2_OL_STEP_MODE');
+AssertTrue(stDrive.nModeOfOperation = E_MCS2OpMode.STEP, 'PV STEP should switch drive to MCS2_OL_STEP_MODE');
+// Guard against a STEP request landing in the sibling manual mode: the drive must
+// not be commanded to calibration when the PV asks for open-loop step.
+AssertFalse(stDrive.nModeOfOperation = E_MCS2OpMode.CALIBRATE, 'PV STEP must not switch drive to MCS2_CALIBRATION');
 
 TEST_FINISHED();
 ]]></ST>
