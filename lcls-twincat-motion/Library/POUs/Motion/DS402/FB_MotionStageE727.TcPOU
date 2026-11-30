@@ -500,7 +500,46 @@ THIS^.eModule := eModule;
       </Implementation>
     </Method>
     <Method Name="Halt" Id="{4ea45e1f-4692-4f7f-9dcd-0037c79dc580}">
-      <Declaration><![CDATA[METHOD Halt : BOOL
+      <Declaration><![CDATA[(*
+    Halt - controlled stop of a closed-loop (CSP) move.
+
+    Purpose:
+    Stop the NC axis on the configured deceleration when an in-flight move has
+    to be aborted. This is the stop path for closed-loop (CSP) motion only:
+    manual/step-mode and homing stops are performed by writing DS402 control
+    word bit 8 instead (see Home).
+
+    Usage:
+    Called once per cycle from the MOVE_ABSOLUTE branch of the FB body, after
+    Power(). No arguments are passed - the request is read from the FB state:
+    Execute := bStop AND bCSPModeEnabled, where bStop is the latched stop
+    request that the FB body raises when bLocalExec drops while
+    MC_MoveAbsolute (nCommandLocal = MOVE_ABSOLUTE) or the homing state
+    machine is still busy. bStop is cleared when a new move request is
+    accepted, so Halt is level triggered, not edge triggered.
+
+    Objectives:
+    - Bring the axis to standstill using stMotionStage.fDeceleration (NC user
+      units/s^2), never an implicit default.
+    - Leave the abort visible to the caller: MC_Halt.Done feeds the rtStopDone
+      trigger in the FB body, which closes the move like any other ending -
+      bExecute cleared and bDone left FALSE, because a stopped move did not
+      reach its target.
+    - Stay inert unless the axis is in CSP mode (bCSPModeEnabled), so the NC is
+      never asked to halt an axis that something else (manual step mode or the
+      homing routine) is currently commanding.
+
+    Returns:
+    The BOOL result is declared for symmetry with the other MC_* wrappers but
+    is never assigned, so it always reads FALSE. Callers must not test it;
+    watch fbMcHalt.Done / fbMcHalt.Error in the FB body instead.
+
+    History:
+    2026-11-30 / Scirix Agent
+        Header comment added, no logic changed
+        (audit finding #1312, convention conv_321640e095c0).
+*)
+METHOD Halt : BOOL
 ]]></Declaration>
       <Implementation>
         <ST><![CDATA[fbMcHalt(
@@ -513,12 +552,69 @@ THIS^.eModule := eModule;
       </Implementation>
     </Method>
     <Method Name="Home" Id="{33a0ebff-5827-46e7-8879-a94910cac0f9}">
-      <Declaration><![CDATA[METHOD PUBLIC Home
+      <Declaration><![CDATA[(*
+    Home - DS402 homing routine for an E-727 axis, implemented as a
+    non-blocking state machine.
+
+    Purpose:
+    Drive the drive's own homing procedure (CiA-402 operation mode HOME) while
+    the PLC, not the NC, owns the DS402 control word, and report progress to
+    the caller as bHomeBusy / bHomeDone.
+
+    Usage:
+    Called from the HOME branch of nCommandLocal in the FB body as
+    Home(Enable := TRUE), i.e. once per cycle for as long as the homing
+    command is active. It must not be called while a CSP move is in progress;
+    the FB body only enters that branch when
+    nCommandLocal = E_EpicsMotorCmd.HOME.
+    The request it acts on is derived by the body: bExecHome := bLocalExec AND
+    nCommandLocal = E_EpicsMotorCmd.HOME, so the rising edge of bExecute starts
+    homing and its falling edge aborts it.
+    Behaviour by eHomeMode:
+    - E_EpicsHomeCmd.AutoMethod: step the state machine below (the normal case).
+    - E_EpicsHomeCmd.NONE: never drive the axis here. The request is only
+      forwarded - bHomeBusy := bExecHome, bHomeDone := NOT bExecHome - because
+      homing is performed outside this block.
+    - Any other mode: ignored, neither busy nor done is set.
+
+    Objectives:
+    - Walk E_MoveState.IDLING -> INIT -> STARTED -> IN_PROGRESS -> DONE /
+      INTERRUPTED / ERROR with one action per cycle, so no blocking wait is
+      ever placed on the PLC task.
+    - Terminate unequivocally. DONE sets bHomeDone, zeroes
+      stMotionStage.fPosition (the home position is the origin) and hands the
+      control word back (bit 4 cleared in DURING_MOTION enable mode, control
+      word 6 otherwise). ERROR latches stMotionStage.bError so the fault stays
+      until an explicit reset.
+    - Treat the drive's status bits as the only proof of success: Bit12
+      (op-mode specific, home acquired) must be set and Bit13 (op-mode
+      specific fault) clear with TargetReached; elapsed time is never used as
+      evidence that homing finished.
+    - Report an unusable parameter set through sCustomErrorMessage
+      ('Invalid motion Parameters') and bError rather than silently retrying.
+
+    History:
+    2026-11-30 / Scirix Agent
+        Header comment and declaration comments added, no logic changed
+        (audit finding #1312, convention conv_321640e095c0).
+*)
+METHOD PUBLIC Home
 VAR_INPUT
+    // Request gate. NOT read by the current implementation: the state machine
+    // is stepped whenever the FB body calls Home(), which it does with
+    // Enable := TRUE. Kept in the signature as a stable interface point for
+    // future gating. FALSE is therefore not a "stop homing" request - use the
+    // bExecute / bStop path for that. Boolean, no units.
     Enable 				: BOOL;
 END_VAR
 VAR_INST
     {attribute 'hide'}
+    // Latched run flag for the state machine. Set (S=) while bExecHome is TRUE
+    // in AutoMethod mode and never reset inside this method, so once a homing
+    // request has been seen the E_MoveState case below is evaluated every
+    // cycle. Re-entry is still gated by the IDLING check on
+    // bHomeModeEnabled AND bExecHome, so a parked machine does not re-home on
+    // its own. Boolean, no units.
     bMove 				: BOOL;
 END_VAR]]></Declaration>
       <Implementation>
@@ -607,17 +703,72 @@ END_IF]]></ST>
       </Implementation>
     </Method>
     <Method Name="Interlock" Id="{6ef186ee-b028-4e5c-b3ce-8fd254bc23c0}">
-      <Declaration><![CDATA[METHOD PUBLIC Interlock
+      <Declaration><![CDATA[(*
+    Interlock - per-cycle limit and enable arbitration for the E-727 axis.
+
+    Purpose:
+    Convert the drive's single internal-limit status bit (DS402 statusword
+    bit 11, InternalLimitActive) into directional limit enables, latch the
+    override that lets the axis back off a limit, and refresh the enable
+    conditions the power and move blocks consume. For the E-727/MCS2 the
+    "limits" are the drive's own range and end-stop limits, so the direction of
+    travel - not the limit signal alone - decides which one was hit.
+
+    Usage:
+    Called unconditionally once per cycle from the FB body, before bLocalExec
+    is evaluated, so the enables it produces are fresh for Power() and
+    MoveAbsolute(). It takes no arguments and returns nothing: everything it
+    reads and writes lives in stMotionStage and the stDS402Drive image.
+    This is device-internal limit handling only. Site-level safety permissives
+    are not evaluated here; they reach the move logic through
+    stMotionStage.bSafetyReady.
+
+    Objectives:
+    - Block travel only in the direction that hit the limit.
+      bLimitForwardEnable is cleared while the axis is busy and lagging in the
+      positive direction with InternalLimitActive set, and symmetrically for
+      backward, so the axis can always be driven back off the limit.
+    - Latch bLimOverride TRUE on the first hit so later cycles do not re-clear
+      the enable; the FB body releases it once the move ends.
+    - Do not spam sCustomErrorMessage: the hit is detected on the falling edge
+      of the enable, and the warning is suppressed while bHomeBusy, because
+      homing legitimately sweeps through the limits.
+    - Refuse motion without operator enable. A move requested while
+      stMotionStage.bUserEnable is FALSE raises bError with nErrorId 1 and an
+      explicit message, so the IOC shows the cause instead of a silent no-move.
+    - Finish by re-deriving bAllForwardEnable / bAllBackwardEnable /
+      bAllEnable through SetEnables().
+
+    History:
+    2026-11-30 / Scirix Agent
+        Header comment and declaration comments added, no logic changed
+        (audit finding #1312, convention conv_321640e095c0).
+*)
+METHOD PUBLIC Interlock
 
 VAR_INST
     {attribute 'hide'}
+    // TRUE while the axis is busy and moving in the positive direction, i.e.
+    // stMotionStage.bBusy AND stMotionStage.fPosDiff > 0 (NC position lag, in
+    // NC user units). The bBusy term keeps a stale lag value from being read
+    // as motion between moves. Boolean flag, no units.
     bPositiveDirection  : BOOL;
     {attribute 'hide'}
+    // TRUE while the axis is busy and moving in the negative direction, i.e.
+    // stMotionStage.bBusy AND stMotionStage.fPosDiff < 0 (NC position lag, in
+    // NC user units). Mirror of bPositiveDirection for the backward limit.
     bNegativeDirection  : BOOL;
     {attribute 'hide'}
+    // Falling edge detector on stMotionStage.bLimitForwardEnable. The falling
+    // edge is the moment the positive limit is hit, which is when the warning
+    // is written and bLimOverride is latched. Falling rather than rising so
+    // the message is emitted once per hit instead of on every cycle the limit
+    // stays blocking.
     ftForwardEnabled  	: F_TRIG;
 
     {attribute 'hide'}
+    // Falling edge detector on stMotionStage.bLimitBackwardEnable, symmetric
+    // to ftForwardEnabled for the negative direction.
     ftBackwardEnabled 	: F_TRIG;
 END_VAR]]></Declaration>
       <Implementation>
