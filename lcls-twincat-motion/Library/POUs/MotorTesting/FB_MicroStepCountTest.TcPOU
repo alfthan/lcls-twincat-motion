@@ -2,6 +2,35 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MicroStepCountTest" Id="{b953130d-6adb-468e-991b-b389a0e4364b}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MicroStepCountTest
+(*
+    FB_MicroStepCountTest - measures the real micro step size of a stepper axis.
+
+    PURPOSE
+        Steps the axis nSteps times by fStepSize, waits out tSettleTime after
+        each move, and measures how far the axis actually travelled. The
+        measured step is compared against fMicroStep to report the step count
+        (nStepsCounted / nTheorySteps / fPercent) and the estimated micro step
+        size fEstMicroSize.
+
+    PRINCIPLE
+        Positions are smoothed with a rolling average over
+        GVL_MotorTestingConst.K_MICROSTEP_POS_BUFFER_SIZE samples to reject
+        encoder noise. A settled position change counts as a step only when it
+        exceeds GVL_MotorTestingConst.K_MICROSTEP_STEP_DETECT_FRACTION of the
+        commanded micro step.
+
+    USAGE
+        Feed Axis with a configured AXIS_REF, preload the step inputs, then hold
+        bExecute TRUE for the duration of the test.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            The averaging window length and the step threshold now come from
+            GVL_MotorTestingConst instead of literals spread over the array
+            bound, the loop bound, the index wrap and the divisor. Values
+            unchanged, so no behaviour change (audit finding #1347, convention
+            conv_a8288970c008).
+*)
 VAR_INPUT
     bExecute: BOOL;
     fStepSize: LREAL;
@@ -25,9 +54,13 @@ VAR
     bDoMove: BOOL;
     nStepCounter: UINT;
 
-    arrPosBuffer: ARRAY [0..99] OF LREAL;
+    (* Rolling window of recent axis positions, one full window long *)
+    arrPosBuffer: ARRAY [0..GVL_MotorTestingConst.K_MICROSTEP_POS_BUFFER_SIZE - 1] OF LREAL;
+    (* Mean of arrPosBuffer, recomputed every cycle *)
     fAvgPos: LREAL;
+    (* Index of the sample replaced this cycle, wraps at the buffer length *)
     nArrIndex: UINT;
+    (* Loop counter for the averaging sum *)
     nLoopIndex: UINT;
 
     fStartPos: LREAL;
@@ -53,11 +86,11 @@ bDoMove := bExecute AND nStepCounter < nSteps;
 // Calculate rolling average
 arrPosBuffer[nArrIndex] := Axis.NcToPlc.ActPos;
 fAvgPos := 0;
-FOR nLoopIndex := 0 TO 99 DO
+FOR nLoopIndex := 0 TO GVL_MotorTestingConst.K_MICROSTEP_POS_BUFFER_SIZE - 1 DO
     fAvgPos := fAvgPos + arrPosBuffer[nLoopIndex];
 END_FOR;
-fAvgPos := fAvgPos / 100;
-nArrIndex := (nArrIndex + 1) MOD 100;
+fAvgPos := fAvgPos / UINT_TO_LREAL(GVL_MotorTestingConst.K_MICROSTEP_POS_BUFFER_SIZE);
+nArrIndex := (nArrIndex + 1) MOD GVL_MotorTestingConst.K_MICROSTEP_POS_BUFFER_SIZE;
 
 // Initialize starting variables
 IF NOT bExecute THEN
@@ -72,13 +105,14 @@ IF fbSettleTimer.Q THEN
     IF fStepSize < 0 THEN
         fStepChange := fStepChange * -1;
     END_IF
-    IF fStepChange > fMicroStep * 0.5 THEN
+    IF fStepChange > fMicroStep * GVL_MotorTestingConst.K_MICROSTEP_STEP_DETECT_FRACTION THEN
         nStepsCounted := nStepsCounted + 1;
         fStepSum := fStepSum + fStepChange;
         fEstMicroSize := fStepSum / nStepsCounted;
     END_IF
     nTheorySteps := DINT_TO_UINT(TRUNC(ABS((fStartPos - fAvgPos) / fMicroStep)));
     IF nTheorySteps > 0 THEN
+        // 100 is the percent scale here, not the averaging window length
         fPercent := 100 * nStepsCounted / nTheorySteps;
     END_IF
     fPrevPos := fAvgPos;

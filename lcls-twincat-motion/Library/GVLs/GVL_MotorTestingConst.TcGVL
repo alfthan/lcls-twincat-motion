@@ -1,0 +1,42 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="GVL_MotorTestingConst" Id="{6f2e7c1a-9b3d-4f8e-a1c4-2d5b8e7c9f30}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+(*
+    GVL_MotorTestingConst - named constants for the motor testing function blocks.
+
+    PURPOSE
+        Declares, in one place, the sizes and thresholds used by the motor
+        testing function blocks under POUs/MotorTesting. FB_MicroStepCountTest
+        uses K_MICROSTEP_POS_BUFFER_SIZE as the length of its rolling position
+        average: the same constant bounds the sample array, the summing loop,
+        the index wrap and the divisor, so changing the averaging window is a
+        single edit here and those four uses cannot desynchronise.
+        K_MICROSTEP_STEP_DETECT_FRACTION is the fraction of a commanded micro
+        step that a settled position change must exceed before it is counted as
+        a real step.
+
+    VALUES
+        The initial values are the literals the POU carried before (99/100 for
+        the window, 0.5 for the threshold), so behaviour is unchanged.
+
+    SCOPE
+        These are compile-time constants: they are not PVs and not tunable at
+        runtime. Project-level reconfigurable motion constants live in
+        MotionConstants instead.
+
+    HISTORY
+        2026-11-30 / Scirix Agent
+            Created; FB_MicroStepCountTest references these constants instead of
+            repeating the buffer size and step threshold as literals. Values
+            unchanged (audit finding #1347, convention conv_a8288970c008).
+*)
+VAR_GLOBAL CONSTANT
+    (* Number of samples in the rolling average of the axis position.
+       Used as the array bound, the loop bound, the index wrap and the divisor. *)
+    K_MICROSTEP_POS_BUFFER_SIZE: UINT := 100;
+    (* Fraction of fMicroStep a settled step must exceed to be counted. *)
+    K_MICROSTEP_STEP_DETECT_FRACTION: LREAL := 0.5;
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>
