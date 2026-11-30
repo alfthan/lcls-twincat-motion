@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <DUT Name="ST_StatePlcToEpics" Id="{0bd1a15c-ee9d-44da-ade2-e20a29b11748}">
     <Declaration><![CDATA[TYPE ST_StatePlcToEpics :
@@ -30,7 +30,7 @@ STRUCT
         field: ONAM True
     '}
     bBusy: BOOL;
-    // This will be TRUE after a move completes and FALSE otherwise.
+    // This will be TRUE after a move completes and FALSE otherwise. It stays TRUE until the RESET input acknowledges it.
     {attribute 'pytmc' := '
         pv: DONE
         io: i
@@ -38,7 +38,7 @@ STRUCT
         field: ONAM True
     '}
     bDone: BOOL;
-    // This will be TRUE if the most recent move had an error and FALSE otherwise.
+    // This will be TRUE if the most recent move had an error and FALSE otherwise. It stays TRUE until the RESET input acknowledges it.
     {attribute 'pytmc' := '
         pv: ERR
         io: i

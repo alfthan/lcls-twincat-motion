@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <DUT Name="ST_StateEpicsToPlc" Id="{233f01d3-5e73-4c09-b009-203daf86cb72}">
     <Declaration><![CDATA[TYPE ST_StateEpicsToPlc :
@@ -21,10 +21,10 @@
     as the eEnumSet IN_OUT var and let the EPICS IOC handle it.
 *)
 STRUCT
-    // For internal use only. This holds new goal positions as an integer, else it is 0 if there is no new state move request. It is written to from the user's input enum.
+    // For internal use only. This holds new goal positions as an integer, else it is 0 if there is no new state move request. It is written to from the user's input enum, and cleared by the state block once the request has been taken. A request that arrives while a move is running, or while a Done/Error result is still latched, is ignored.
     nSetValue: UINT;
 
-    // Set this to TRUE to acknowledge and clear an error.
+    // Set this to TRUE to acknowledge and clear a latched Done/Error and any motion error.
     {attribute 'pytmc' := '
         pv: RESET
         io: io

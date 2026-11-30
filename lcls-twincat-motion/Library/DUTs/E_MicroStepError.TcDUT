@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="E_MicroStepError" Id="{5f6b1c47-8f2e-4d54-9a53-2f2f0a7c0d31}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+{attribute 'strict'}
+// Error codes for FB_MicroStepCountTest, latched on the block until it is acknowledged
+TYPE E_MicroStepError :
+(
+    // The step move did not complete within tMoveTimeout
+    MOVE_TIMEOUT := 16#7A00,
+    // The axis rejected the step move
+    MOVE_ERROR := 16#7A01,
+    // One of nSteps, fMicroStep or tMoveTimeout was not usable
+    INVALID_PARAMETER := 16#7A02
+) UDINT;
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

@@ -1,91 +1,255 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MicroStepCountTest" Id="{b953130d-6adb-468e-991b-b389a0e4364b}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MicroStepCountTest
+(*
+    Measure the effective microstep size of an axis.
+
+    The block performs nSteps relative moves of fStepSize, waits tSettleTime after each
+    move, and compares the measured position change against the expected microstep size
+    fMicroStep. The results are reported in nStepsCounted, nTheorySteps, fPercent and
+    fEstMicroSize.
+
+    Command semantics:
+    - A run starts once, off the rising edge of bExecute. A held bExecute neither
+      restarts nor continues a finished run.
+    - All per-run counters, buffers and results are reset when a new run starts, so a
+      run after a completed or failed run starts from a clean slate.
+    - bDone or bError is latched when the run ends and stays latched until a rising edge
+      on bReset acknowledges it. bExecute is ignored while a run is in progress and
+      while a result is latched.
+    - Each step move is bounded by tMoveTimeout. On expiry the run fails with
+      E_MicroStepError.MOVE_TIMEOUT instead of waiting forever.
+
+    History:
+    - 2026-11-30: reworked to rising-edge commands with latched Done/Error and per-run
+      state reset (audit finding #372)
+*)
 VAR_INPUT
+    // Rising edge starts a measurement run. A held bExecute does not restart the run.
     bExecute: BOOL;
+    // Rising edge acknowledges a latched bDone or bError and returns the block to idle
+    bReset: BOOL;
+    // The commanded distance of each individual step move
     fStepSize: LREAL;
+    // The number of steps to perform in one run, must be greater than zero
     nSteps: UINT;
+    // The expected (theoretical) size of a single microstep, must be greater than zero
     fMicroStep: LREAL;
+    // Velocity to use for each step move
     fVelocity: LREAL;
+    // Time to wait after each move completes before sampling the position
     tSettleTime: TIME;
+    // Maximum time to wait for a single step move to complete before failing the run
+    tMoveTimeout: TIME := T#10S;
 END_VAR
 VAR_IN_OUT
+    // The axis to measure
     Axis: AXIS_REF;
 END_VAR
 VAR_OUTPUT
+    // TRUE while a measurement run is in progress
+    bBusy: BOOL;
+    // TRUE when a run has completed, latched until bReset acknowledges it
+    bDone: BOOL;
+    // TRUE when a run has failed, latched until bReset acknowledges it
+    bError: BOOL;
+    // The error code of the failed run, one of E_MicroStepError
+    nErrorID: UDINT;
+    // A human readable description of the failure
+    sErrorMessage: STRING;
+    // Number of steps that produced a measurable position change
     nStepsCounted: UINT;
+    // Number of steps implied by the total travel measured in this run
     nTheorySteps: UINT;
+    // nStepsCounted as a percentage of nTheorySteps
     fPercent: LREAL;
+    // The measured (estimated) size of one microstep
     fEstMicroSize: LREAL;
 END_VAR
 VAR
+    // The relative move block that performs each individual step
     fbMoveRel: MC_MoveRelative;
+    // Settle timer, runs while we are sampling the position after a step
     fbSettleTimer: TON;
+    // Timeout for a single step move
+    fbMoveTimeout: TON;
+    // Drives the Execute input of the step move block
     bDoMove: BOOL;
+    // Rising edge detector for the run command
+    rtExec: R_TRIG;
+    // Rising edge detector for the acknowledge input
+    rtReset: R_TRIG;
+    // The current state of the run state machine, one of the constants below
+    nState: UINT;
+    // Number of steps performed so far in this run
     nStepCounter: UINT;
 
-    arrPosBuffer: ARRAY [0..99] OF LREAL;
+    // Position history used for the running average
+    arrPosBuffer: ARRAY [0..POSITION_BUFFER_LAST_INDEX] OF LREAL;
+    // The running average of the position history
     fAvgPos: LREAL;
+    // The index of the next free entry in the position history
     nArrIndex: UINT;
+    // Loop variable used by the position history and the per-run reset
     nLoopIndex: UINT;
 
+    // The averaged position captured when the run started
     fStartPos: LREAL;
+    // The averaged position at the previous sampling point
     fPrevPos: LREAL;
+    // The position change measured at the previous sampling point
     fStepChange: LREAL;
 
+    // The sum of all measured step changes in this run
     fStepSum: LREAL;
+END_VAR
+VAR CONSTANT
+    // The last valid index of the position history buffer (100 samples)
+    POSITION_BUFFER_LAST_INDEX: UINT := 99;
+
+    // Waiting for a rising edge on bExecute, nothing latched
+    IDLE: UINT := 0;
+    // A run has been accepted and the per-run state is being cleared
+    INIT_RUN: UINT := 1;
+    // Command a single step move
+    START_STEP: UINT := 2;
+    // Wait for the step move to finish
+    MOVING: UINT := 3;
+    // Wait for the settle time before sampling the position
+    SETTLING: UINT := 4;
+    // Done or Error is latched, waiting for the acknowledge input
+    LATCHED: UINT := 5;
 END_VAR]]></Declaration>
     <Implementation>
-      <ST><![CDATA[// Motion FB
+      <ST><![CDATA[// Rising edge detection for the run command and the acknowledge input
+rtExec(CLK:=bExecute);
+rtReset(CLK:=bReset);
+
+// Keep the running position average up to date every cycle
+arrPosBuffer[nArrIndex] := Axis.NcToPlc.ActPos;
+fAvgPos := 0;
+FOR nLoopIndex := 0 TO POSITION_BUFFER_LAST_INDEX DO
+    fAvgPos := fAvgPos + arrPosBuffer[nLoopIndex];
+END_FOR;
+fAvgPos := fAvgPos / UINT_TO_LREAL(POSITION_BUFFER_LAST_INDEX + 1);
+nArrIndex := (nArrIndex + 1) MOD (POSITION_BUFFER_LAST_INDEX + 1);
+
+// Acknowledge: clear the latched result and wait for the next run
+IF rtReset.Q THEN
+    nState := IDLE;
+    bDoMove := FALSE;
+    bBusy := FALSE;
+    bDone := FALSE;
+    bError := FALSE;
+    nErrorID := 0;
+    sErrorMessage := '';
+END_IF
+
+CASE nState OF
+    IDLE:
+        // Start a run on a rising edge only, and never while a result is latched
+        IF rtExec.Q AND NOT bDone AND NOT bError THEN
+            nStepCounter := 0;
+            nState := INIT_RUN;
+        END_IF
+    INIT_RUN:
+        // Clear all per-run counters, results and the position history before moving
+        nStepsCounted := 0;
+        nTheorySteps := 0;
+        fPercent := 0;
+        fStepSum := 0;
+        fEstMicroSize := 0;
+        fStepChange := 0;
+        fStartPos := fAvgPos;
+        fPrevPos := fAvgPos;
+        nArrIndex := 0;
+        FOR nLoopIndex := 0 TO POSITION_BUFFER_LAST_INDEX DO
+            arrPosBuffer[nLoopIndex] := fAvgPos;
+        END_FOR;
+        bDoMove := FALSE;
+        bBusy := TRUE;
+        // Reject runs that cannot be measured instead of dividing by zero later on
+        IF nSteps = 0 OR fMicroStep <= 0 OR tMoveTimeout = T#0S THEN
+            bBusy := FALSE;
+            bError := TRUE;
+            nErrorID := E_MicroStepError.INVALID_PARAMETER;
+            sErrorMessage := 'nSteps, fMicroStep and tMoveTimeout must all be greater than zero';
+            nState := LATCHED;
+        ELSE
+            nState := START_STEP;
+        END_IF
+    START_STEP:
+        IF nStepCounter >= nSteps THEN
+            // Every step has been performed: the run is complete
+            bDoMove := FALSE;
+            bBusy := FALSE;
+            bDone := TRUE;
+            nState := LATCHED;
+        ELSE
+            // Command the next step - each step needs its own rising edge
+            bDoMove := TRUE;
+            nState := MOVING;
+        END_IF
+    MOVING:
+        IF fbMoveRel.Error THEN
+            bDoMove := FALSE;
+            bBusy := FALSE;
+            bError := TRUE;
+            nErrorID := E_MicroStepError.MOVE_ERROR;
+            sErrorMessage := 'The axis rejected the step move';
+            nState := LATCHED;
+        ELSIF fbMoveRel.Done THEN
+            bDoMove := FALSE;
+            nState := SETTLING;
+        ELSIF fbMoveTimeout.Q THEN
+            bDoMove := FALSE;
+            bBusy := FALSE;
+            bError := TRUE;
+            nErrorID := E_MicroStepError.MOVE_TIMEOUT;
+            sErrorMessage := 'Timed out waiting for the step move to complete';
+            nState := LATCHED;
+        END_IF
+    SETTLING:
+        IF fbSettleTimer.Q THEN
+            // Sample the settled position and score this step
+            fStepChange := fAvgPos - fPrevPos;
+            // Invert fStepChange if we were doing negative steps
+            IF fStepSize < 0 THEN
+                fStepChange := fStepChange * -1;
+            END_IF
+            IF fStepChange > fMicroStep * 0.5 THEN
+                nStepsCounted := nStepsCounted + 1;
+                fStepSum := fStepSum + fStepChange;
+                fEstMicroSize := fStepSum / UINT_TO_LREAL(nStepsCounted);
+            END_IF
+            nTheorySteps := DINT_TO_UINT(TRUNC(ABS((fStartPos - fAvgPos) / fMicroStep)));
+            IF nTheorySteps > 0 THEN
+                fPercent := 100.0 * UINT_TO_LREAL(nStepsCounted) / UINT_TO_LREAL(nTheorySteps);
+            END_IF
+            fPrevPos := fAvgPos;
+            nStepCounter := nStepCounter + 1;
+            nState := START_STEP;
+        END_IF
+    LATCHED:
+        // Done or Error is held here until the acknowledge input clears it
+        bDoMove := FALSE;
+        bBusy := FALSE;
+END_CASE
+
+// The move block and the timers must be called every cycle
 fbMoveRel(Axis:=Axis,
     Execute:=bDoMove,
     Distance:=fStepSize,
     Velocity:=fVelocity);
 
-// Settle time
-fbSettleTimer(IN:=fbMoveRel.Done,
+// Settle timer, active while we are waiting after a completed step move
+fbSettleTimer(IN:=nState = SETTLING,
     PT:=tSettleTime);
 
-// Re-enable the move for next cycle
-bDoMove := bExecute AND nStepCounter < nSteps;
-
-// Calculate rolling average
-arrPosBuffer[nArrIndex] := Axis.NcToPlc.ActPos;
-fAvgPos := 0;
-FOR nLoopIndex := 0 TO 99 DO
-    fAvgPos := fAvgPos + arrPosBuffer[nLoopIndex];
-END_FOR;
-fAvgPos := fAvgPos / 100;
-nArrIndex := (nArrIndex + 1) MOD 100;
-
-// Initialize starting variables
-IF NOT bExecute THEN
-    fStartPos := fAvgPos;
-    fPrevPos := fAvgPos;
-END_IF
-
-// Check results
-IF fbSettleTimer.Q THEN
-    fStepChange := fAvgPos - fPrevPos;
-    // Invert fStepChange if we were doing negative steps
-    IF fStepSize < 0 THEN
-        fStepChange := fStepChange * -1;
-    END_IF
-    IF fStepChange > fMicroStep * 0.5 THEN
-        nStepsCounted := nStepsCounted + 1;
-        fStepSum := fStepSum + fStepChange;
-        fEstMicroSize := fStepSum / nStepsCounted;
-    END_IF
-    nTheorySteps := DINT_TO_UINT(TRUNC(ABS((fStartPos - fAvgPos) / fMicroStep)));
-    IF nTheorySteps > 0 THEN
-        fPercent := 100 * nStepsCounted / nTheorySteps;
-    END_IF
-    fPrevPos := fAvgPos;
-    nStepCounter := nStepCounter + 1;
-    // Reset the move block
-    bDoMove := FALSE;
-END_IF]]></ST>
+// Bound each step move so that a stalled axis fails the run instead of waiting forever
+fbMoveTimeout(IN:=nState = MOVING,
+    PT:=tMoveTimeout);]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

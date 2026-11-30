@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_PositionStateND_Core" Id="{be627b84-a239-4e6f-8f4f-59498d92de82}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_PositionStateND_Core
@@ -13,6 +13,10 @@
     - ... etc.
 
     This is essentially input handling, position state reading, standard management blocks, and the motion state machine.
+
+    Command semantics: a move is triggered once off the rising edge of a nonzero eEnumSet.
+    A new request is refused while a move is running and while a Done/Error result is
+    latched, and Done/Error stay latched until stEpicsToPlc.bReset acknowledges them.
 *)
 VAR_IN_OUT
     // All motors to be used in the states move, including blank/uninitialized structs.
@@ -23,7 +27,7 @@ VAR_IN_OUT
     stEpicsToPlc: ST_StateEpicsToPlc;
     // Normal EPICS outputs, gathered into a single struct
     stPlcToEpics: ST_StatePlcToEpics;
-    // Set this to a nonzero value to request a new move. It will be reset to zero every cycle. This should be hooked up to a user's EPICS enum input.
+    // Set this to a nonzero value to request a new move. It is reset to zero every cycle so that each write is a single command. This should be hooked up to a user's EPICS enum input.
     eEnumSet: UINT;
     // The current state index, or zero if we are not at a state. This should be hooked up to a user's EPICS enum output.
     eEnumGet: UINT;
@@ -68,12 +72,16 @@ fbRead(
 fbInput(
     stUserInput:=stEpicsToPlc,
     bMoveBusy:=fbMove.bBusy,
+    bMoveDone:=fbMove.bDone,
     nStartingState:=fbRead.nPositionIndex,
     bMoveError:=fbMove.bError,
     nCurrGoal=>nCurrGoal,
     bExecMove=>,
     bResetMove=>,
 );
+
+// Done is reported from the input handler, which latches it until the caller acknowledges
+stPlcToEpics.bDone := fbInput.bDone;
 
 FOR nIterMotor := 1 TO MotionConstants.MAX_STATE_MOTORS DO
     IF nCurrGoal > 0 THEN
@@ -89,13 +97,13 @@ fbMove(
     nActiveMotorCount:=nActiveMotorCount,
     bExecute:=fbInput.bExecMove AND bEnable,
     bReset:=fbInput.bResetMove,
-    enumMotionRequest:=E_MotionRequest.INTERRUPT,
+    enumMotionRequest:=E_MotionRequest.WAIT,
     bAtState=>,
     bError=>stPlcToEpics.bError,
     nErrorID=>stPlcToEpics.nErrorID,
     sErrorMessage=>stPlcToEpics.sErrorMsg,
     bBusy=>stPlcToEpics.bBusy,
-    bDone=>stPlcToEpics.bDone,
+    bDone=>,
 );
 
 eEnumSet := stEpicsToPlc.nSetValue;

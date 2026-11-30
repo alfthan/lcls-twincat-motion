@@ -1,26 +1,41 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_StatesInputHandler" Id="{048f7518-d863-40bd-9997-a5f33bbe686c}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_StatesInputHandler
 (*
     Handle the state enum EPICS input for any of the ND state function blocks.
 
-    The desired behavior is:
-    - Trigger a move to a new state when the enum PV is written to
-    - Interrupt an ongoing move with a new one if the enum changes mid-move
-    - Stop the move if the enum is set to an invalid value
+    This block is the single command interpreter for the state function blocks, and it
+    implements one-shot command semantics:
+
+    - A move is requested once, off a rising edge of the set value: a nonzero value in
+      stUserInput.nSetValue is consumed (written back as zero) and turned into exactly
+      one move.
+    - While a move requested here is in progress, new requests are refused. A new
+      request cannot interrupt or replace the move that is already running.
+    - When the move finishes, Done or Error is latched and held. No new request is
+      accepted while a result is latched; the caller acknowledges with the RESET input.
+    - A new request clears all per-run state (goal, cached start, latched result) before
+      the next move is commanded.
+
+    Acknowledge (RESET) also resets a motion error in the underlying motion block.
+
+    History:
+    - 2026-11-30: reworked to rising-edge commands with latched Done/Error (audit finding #1343)
 *)
 VAR_IN_OUT
     // The user's inputs from EPICS. This is an IN_OUT variable because we will write values back to this to help us detect when the same value is re-caput
     stUserInput: ST_StateEpicsToPlc;
 END_VAR
 VAR_INPUT
-    // The bBusy boolean from the motion FB
+    // TRUE if a move is in progress on the motion block
     bMoveBusy: BOOL;
+    // TRUE if the most recent move completed successfully, latched by the motion block until the next command
+    bMoveDone: BOOL;
+    // TRUE if we have a move error, to prevent moves until the error is acknowledged
+    bMoveError: BOOL;
     // The starting state number to seed nCurrGoal with
     nStartingState: UINT;
-    // TRUE if we have a move error, to prevent moves
-    bMoveError: BOOL;
 END_VAR
 VAR_OUTPUT
     // The goal index to input to the motion FB. This will be clamped to the range 0..GeneralConstants.MAX_STATES
@@ -29,71 +44,119 @@ VAR_OUTPUT
     bExecMove: BOOL;
     // The bReset boolean to input to the motion FB
     bResetMove: BOOL;
+    // TRUE when the last move has completed successfully and has not been acknowledged yet
+    bDone: BOOL;
+    // TRUE when the last move has failed and the failure has not been acknowledged yet
+    bError: BOOL;
 END_VAR
 VAR
+    // The current state of the command state machine, one of the constants below
     nState: UINT;
+    // TRUE from the first scan onwards, after the block has been seeded from the current state
     bInit: BOOL;
+    // The goal index of the pending move request that has not been started yet
     nQueuedGoal: UINT;
+    // TRUE when there is a pending move request that has not been started yet
     bNewMove: BOOL;
+    // The last observed starting state, used to detect passive position changes
     nCachedStart: UINT;
+    // TRUE once the current move has actually been seen as busy on the motion block
+    bMoveSeenBusy: BOOL;
 END_VAR
 VAR CONSTANT
+    // Waiting for a command, nothing latched
     IDLE: UINT := 0;
+    // A move has been commanded and has not finished yet
     GOING: UINT := 1;
-    WAIT_STOP: UINT := 2;
+    // Done or Error is latched, waiting for the acknowledge input
+    LATCHED: UINT := 2;
 END_VAR
 ]]></Declaration>
     <Implementation>
       <ST><![CDATA[
+// Acknowledge comes straight from the EPICS RESET PV. It clears a latched result and
+// also resets a motion error in the underlying motion block.
 bResetMove := stUserInput.bReset;
-IF bResetMove OR NOT bInit THEN
+
+// First scan: start in a known, command-free state
+IF NOT bInit THEN
     bInit := TRUE;
-    stUserInput.nSetValue := 0;
+    nState := IDLE;
     nCurrGoal := nStartingState;
     nCachedStart := nStartingState;
-    bExecMove := FALSE;
-    nState := IDLE;
+    nQueuedGoal := 0;
     bNewMove := FALSE;
+    bMoveSeenBusy := FALSE;
+    bExecMove := FALSE;
+    bDone := FALSE;
+    bError := FALSE;
 END_IF
 
+// Latch a new request only when the block is idle. Requests that arrive while a move is
+// running, or while a Done/Error result is latched, are dropped: the current command
+// owns the axis until it has both finished and been acknowledged.
 IF stUserInput.nSetValue <> 0 THEN
-    nQueuedGoal := stUserInput.nSetValue;
-    bNewMove := TRUE;
+    IF nState = IDLE AND NOT bDone AND NOT bError THEN
+        nQueuedGoal := stUserInput.nSetValue;
+        bNewMove := TRUE;
+    END_IF
 END_IF
 
 CASE nState OF
     IDLE:
         IF bNewMove AND nQueuedGoal > 0 AND nQueuedGoal <= GeneralConstants.MAX_STATES THEN
-            // New request, currently idle -> ask for a move
+            // New run: clear the per-run state before commanding the move
+            bDone := FALSE;
+            bError := FALSE;
+            bMoveSeenBusy := FALSE;
             nCurrGoal := nQueuedGoal;
-            bExecMove := TRUE;
+            nQueuedGoal := 0;
             bNewMove := FALSE;
-        ELSIF bMoveBusy THEN
-            // We're moving but used to be idle -> switch to GOING
+            bExecMove := TRUE;
             nState := GOING;
+        ELSIF bNewMove THEN
+            // Out of bounds request: reject it and keep waiting
+            nQueuedGoal := 0;
+            bNewMove := FALSE;
         ELSIF nStartingState <> nCachedStart THEN
             // Usually a late position init, sometimes a live change in encoder offset
             // The state changed without a move, so we need to partially reinitialize.
             nCurrGoal := nStartingState;
         END_IF
     GOING:
-        IF bNewMove THEN
-            // New request, currently moving -> ask for a stop
-            nState := WAIT_STOP;
+        IF bMoveBusy THEN
+            bMoveSeenBusy := TRUE;
+        ELSIF bMoveSeenBusy OR bMoveDone THEN
+            // The move has finished: drop the execute line and latch the result
             bExecMove := FALSE;
-        ELSIF NOT bMoveBusy THEN
-            nState := IDLE;
-            nQueuedGoal := 0;
-            bExecMove := FALSE;
+            bDone := TRUE;
+            nState := LATCHED;
         END_IF
-    WAIT_STOP:
-        IF NOT bMoveBusy THEN
-            nState := IDLE;
-        END_IF
+    LATCHED:
+        // Done or Error is held here until the acknowledge input clears it
+        bExecMove := FALSE;
 END_CASE
 
-IF bMoveError THEN
+// A motion error is latched until it is acknowledged, and blocks further commands
+IF bMoveError AND nState <> LATCHED THEN
     bExecMove := FALSE;
+    bDone := FALSE;
+    bError := TRUE;
+    nState := LATCHED;
+END_IF
+
+// Acknowledge: the only way out of the latched state. Clears the latched result and all
+// per-run state, then waits for the next request.
+IF bResetMove THEN
+    nState := IDLE;
+    bExecMove := FALSE;
+    bDone := FALSE;
+    bError := FALSE;
+    bMoveSeenBusy := FALSE;
+    nQueuedGoal := 0;
+    bNewMove := FALSE;
+    nCurrGoal := nStartingState;
+    nCachedStart := nStartingState;
 END_IF
 
 // Detect if the set/start position updates without a move
