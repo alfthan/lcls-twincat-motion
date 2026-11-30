@@ -1,28 +1,36 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_ReadChanParameters" Id="{08ee74cb-7e7d-468d-8ff5-637be4dc44de}" SpecialFunc="None">
-    <Declaration><![CDATA[// Two-queue serialized SDO reader for MCS2 channel parameters.
-// Two independent state machines, both serializing onto the same slave but
+    <Declaration><![CDATA[// Three-queue serialized SDO reader for MCS2 channel parameters.
+// Three independent state machines, all serializing onto the same slave but
 // gated against each other so only one SDO request is outstanding at a time.
+//
+//   EVENT queue: drive error code (0x603F). One-shot, armed when
+//     stMotionStage.bError rises or the drive reports InternalLimitActive.
+//     Highest priority: it takes the mailbox ahead of both other queues
+//     (waiting only for any read already in flight to finish) so the code
+//     explaining a failed move is fetched while the event is still fresh.
 //
 //   FAST queue: ChannelState only. Polled continuously at nReadTime. This is
 //     the latency-sensitive path that interlocks depend on.
 //
-//   SLOW queue: the remaining 21 parameters (positioner type, calibration
-//     options, sensor power mode, referencing options, reference type, safe
-//     direction, motor load, channel type, max closed-loop frequency,
+//   SLOW queue: the remaining 23 parameters (max closed-loop frequency,
+//     positioner type, calibration options, sensor power mode, referencing
+//     options, reference type, safe direction, motor load, channel type,
 //     logical scale offset, logical scale inversion, channel temperature,
 //     movement type, base unit, base resolution, distance code inverted,
 //     positioner control options, actuator mode, motor load protection
-//     threshold, diagnostic closed-loop frequency max and avg). Polled once
-//     at boot,
-//     then every nSlowReadTime (default 10 s). One read at a time. A failed
-//     read logs / latches and the queue advances to the next entry.
+//     threshold, diagnostic closed-loop frequency max and avg, and the
+//     soft-limit minimum and maximum). Polled once at boot, then every
+//     tSlowReadInterval (default 30 s). One read at a time. A failed read
+//     increments nSlowReadFailures and the queue advances to the next entry.
 //
-// Both queues yield to each other: the fast queue will not start a new
-// ChannelState read while the slow queue has one in flight, and vice versa.
-// Because ChannelState reads are short (sub-100 ms) and the slow refresh
-// cadence is ~10 s, ChannelState almost always wins the bus.
+// All three queues yield to each other: the fast queue will not start a new
+// ChannelState read while the slow queue or the event queue has one in
+// flight, and the slow queue will not start a new entry while the fast queue
+// is mid-read or the event read is active. Because ChannelState reads are
+// short (sub-100 ms) and the slow refresh cadence is 30 s, ChannelState
+// almost always wins the bus.
 
 FUNCTION_BLOCK FB_ReadChanParameters
 VAR_INPUT
@@ -268,8 +276,8 @@ ftMotorLoadProtRead      (CLK := fbMotorLoadProtRead.bBusy);
 ftDiagClfMaxRead         (CLK := fbDiagClfMaxRead.bBusy);
 ftDiagClfAvgRead         (CLK := fbDiagClfAvgRead.bBusy);
 
-// Run the two queues. Each yields to the other -- only one outstanding SDO
-// at a time across the whole FB.
+// Run the three queues. Each yields to the others -- only one outstanding
+// SDO at a time across the whole FB.
 rtErrEvent(CLK := stMotionStage.bError OR stDS402Drive.stDriveStatus.InternalLimitActive);
 IF rtErrEvent.Q THEN
     bEvtReadPending := TRUE;
@@ -762,9 +770,11 @@ END_CASE
       </Implementation>
     </Method>
     <Method Name="SlowQueueStep" Id="{0a000001-0000-0000-0000-000000000002}">
-      <Declaration><![CDATA[// Slow queue: sweep through 21 entries once at boot, then refresh every
-// tSlowReadInterval. One entry at a time. A failed read latches a counter
-// and advances -- it does not stall the sweep or affect the fast queue.
+      <Declaration><![CDATA[// Slow queue: sweep through all 23 entries (NUM_SLOW, including the
+// soft-limit minimum and maximum appended at the end of the table) once at
+// boot, then refresh every tSlowReadInterval (default 30 s). One entry at a
+// time. A failed read increments nSlowReadFailures and advances -- it does
+// not stall the sweep or affect the fast or event queues.
 METHOD PRIVATE SlowQueueStep
 ]]></Declaration>
       <Implementation>
