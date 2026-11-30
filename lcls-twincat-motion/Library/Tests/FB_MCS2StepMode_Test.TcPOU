@@ -1,0 +1,140 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_MCS2StepMode_Test" Id="{7c4b1d2e-9a3f-4f6b-8c15-2d5e6a7b9c01}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    Unit tests for FB_MCS2StepMode fault handling.
+    A drive fault sets stMotionStage.bError and parks the state machine in
+    E_MoveState.ERROR. These tests verify that the fault stays latched after
+    stMotionStage.bError drops, that only Reset() acknowledges it, that the block
+    commands no motion while the fault is latched, and that it returns to service
+    only when the stage and the drive report no active fault, so the next step move
+    can run.
+*)
+FUNCTION_BLOCK FB_MCS2StepMode_Test EXTENDS TcUnit.FB_TestSuite
+VAR
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[TestFaultLatchedUntilAcknowledged();
+TestAcknowledgeWhileFaultActive();
+TestDriveFaultBlocksReturnToService();
+]]></ST>
+    </Implementation>
+    <Method Name="TestFaultLatchedUntilAcknowledged" Id="{7c4b1d2e-9a3f-4f6b-8c15-2d5e6a7b9c02}">
+      <Declaration><![CDATA[METHOD PRIVATE TestFaultLatchedUntilAcknowledged
+VAR_INST
+    fbSut            : FB_MCS2StepMode;
+    stMotionStage    : ST_MotionStage;
+    stDrive          : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// Cycle 1: an execute edge starts a step move (IDLING -> INIT).
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertTrue(fbSut.bStepMoveBusy, 'Step move should start on the execute edge');
+
+// Cycle 2: a fault is reported to the stage while the move is in INIT (INIT -> ERROR).
+stMotionStage.bError := TRUE;
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+// Cycle 3: the ERROR state parks the block and reports no move in progress.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertFalse(fbSut.bStepMoveBusy, 'ERROR state must not report a move in progress');
+
+// The fault condition clears on its own. Without an acknowledge the block must stay
+// latched and refuse a new command.
+stMotionStage.bError := FALSE;
+stDrive.nDriveControl.4 := TRUE;    // stale run bit left over from the aborted move
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertFalse(fbSut.bStepMoveBusy, 'A latched fault must refuse a new step move after bError drops');
+AssertFalse(fbSut.bStepMoveDone, 'A latched fault must not report done');
+AssertFalse(stDrive.nDriveControl.4, 'A latched fault must hold the run bit dropped');
+
+// Reset() is the acknowledge input: the latch is released and the block returns to
+// IDLING, where the next execute edge starts a new move.
+fbSut.Reset();
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertTrue(fbSut.bStepMoveBusy, 'Step move must run again after the fault is acknowledged');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestAcknowledgeWhileFaultActive" Id="{7c4b1d2e-9a3f-4f6b-8c15-2d5e6a7b9c03}">
+      <Declaration><![CDATA[METHOD PRIVATE TestAcknowledgeWhileFaultActive
+VAR_INST
+    fbSut            : FB_MCS2StepMode;
+    stMotionStage    : ST_MotionStage;
+    stDrive          : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// Drive the block into the latched ERROR state.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+stMotionStage.bError := TRUE;
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertFalse(fbSut.bStepMoveBusy, 'ERROR state must not report a move in progress');
+
+// The operator acknowledges while the underlying fault is still active. The latch is
+// released, but the block must not return to service from an unsafe state.
+fbSut.Reset();
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertFalse(fbSut.bStepMoveBusy, 'A still-active fault must keep the block out of service after an acknowledge');
+
+// The fault clears later. The acknowledge was already accepted, so the block returns
+// to IDLING and the next execute edge starts a move without a second acknowledge.
+stMotionStage.bError := FALSE;
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertTrue(fbSut.bStepMoveBusy, 'Step move must run once the acknowledged fault has cleared');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestDriveFaultBlocksReturnToService" Id="{7c4b1d2e-9a3f-4f6b-8c15-2d5e6a7b9c04}">
+      <Declaration><![CDATA[METHOD PRIVATE TestDriveFaultBlocksReturnToService
+VAR_INST
+    fbSut            : FB_MCS2StepMode;
+    stMotionStage    : ST_MotionStage;
+    stDrive          : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// Drive the block into the latched ERROR state.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+stMotionStage.bError := TRUE;
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+// The stage error is cleared and acknowledged, but the drive still reports its
+// manual-mode fault bit: the block must stay out of service.
+stMotionStage.bError := FALSE;
+stDrive.stDriveStatus.Bit13_OpModeSpecific := TRUE;
+fbSut.Reset();
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertFalse(fbSut.bStepMoveBusy, 'A drive fault must keep the block out of service after an acknowledge');
+
+// The drive fault clears: the block returns to IDLING and runs the next move.
+stDrive.stDriveStatus.Bit13_OpModeSpecific := FALSE;
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+AssertTrue(fbSut.bStepMoveBusy, 'Step move must run once the drive fault has cleared');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

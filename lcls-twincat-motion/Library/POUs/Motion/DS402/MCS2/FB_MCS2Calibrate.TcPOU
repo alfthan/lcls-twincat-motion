@@ -1,30 +1,44 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MCS2Calibrate" Id="{4b86a6e1-43f7-489f-9e64-44b7835fe9ac}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Calibrate
+    <Declaration><![CDATA[(*
+    FB_MCS2Calibrate
+    Executes the DS402 manual-mode calibration sequence on an MCS2 drive and
+    reports busy / done / aborted to FB_MotionStageMCS2.
+    A drive fault sets stMotionStage.bError and parks the state machine in
+    E_MoveState.ERROR. The fault is latched there: dropping stMotionStage.bError
+    does not leave ERROR - only Reset() (the acknowledge input) releases the latch,
+    and IDLING is re-entered only once the stage and the drive report no active
+    fault.
+    History:
+        2026-11-30  Latch faults until acknowledged (audit finding #1319).
+*)
+FUNCTION_BLOCK FB_MCS2Calibrate
 VAR_INPUT
-    bExecute : BOOL;
+    bExecute             : BOOL;                // Rising edge requests one calibration sequence
 END_VAR
 VAR_IN_OUT
-    stDS402Drive         : ST_DS402Drive;
-    stMotionStage        : ST_MotionStage;
+    stDS402Drive         : ST_DS402Drive;       // DS402 drive interface (manual calibration mode)
+    stMotionStage        : ST_MotionStage;      // Stage interface (error / done handshake)
 END_VAR
 
 VAR_OUTPUT
-    bCalibrateMoveBusy        : BOOL;
-    bCalibrateMoveDone        : BOOL;
-    bCalibrateMoveAborted     : BOOL;
+    bCalibrateMoveBusy        : BOOL;           // Calibration sequence in progress
+    bCalibrateMoveDone        : BOOL;           // Calibration sequence finished, held until the next command
+    bCalibrateMoveAborted     : BOOL;           // Calibration sequence stopped by Halt()
 END_VAR
 VAR
-    eStepState	: E_MoveState := E_MoveState.IDLING;
+    eStepState           : E_MoveState := E_MoveState.IDLING;   // Current state-machine state
     {attribute 'hide'}
-    bReset :  BOOL;
+    bReset               : BOOL;                // One-shot acknowledge / abort request, pulsed by Reset()
     {attribute 'hide'}
-    bHalt : BOOL;
+    bHalt                : BOOL;                // One-shot stop request, pulsed by Halt()
     {attribute 'hide'}
-    tonSettlingTime     : TON;
+    bErrorLatched        : BOOL;                // Latched fault: set on ERROR entry, cleared only by Reset()
     {attribute 'hide'}
-    rtCalibrateMove: R_TRIG;
+    tonSettlingTime      : TON;                 // Settling delay before TargetReached is trusted
+    {attribute 'hide'}
+    rtCalibrateMove      : R_TRIG;              // bExecute rising-edge detector
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -51,6 +65,7 @@ CASE eStepState OF
         // (Bit12): a Safe-Direction change invalidates the stored calibration while
         // leaving Bit12 set, so re-calibration must not be skipped.
         IF stMotionStage.bError THEN
+            bErrorLatched := TRUE;
             eStepState := E_MoveState.ERROR;
         ELSE
             stDS402Drive.nDriveControl.4 := TRUE;
@@ -64,6 +79,7 @@ CASE eStepState OF
             eStepState := E_MoveState.INTERRUPTED;
         ELSIF stDS402Drive.stDriveStatus.Bit13_OpModeSpecific THEN
             stMotionStage.bError := TRUE;
+            bErrorLatched := TRUE;
             eStepState := E_MoveState.ERROR;
         ELSE
             IF tonSettlingTime.Q AND stDS402Drive.stDriveStatus.TargetReached
@@ -87,8 +103,21 @@ CASE eStepState OF
             eStepState := E_MoveState.IDLING;
         END_IF
     E_MoveState.ERROR:
+        // The fault is latched here. A dropped stMotionStage.bError must not return
+        // the block to IDLING, or a transient input change would hide the fault from
+        // the caller. Only Reset() - the dedicated acknowledge input - clears the
+        // latch, and the block leaves ERROR only once the stage and the drive report
+        // no active fault, so an acknowledged fault that is still present keeps the
+        // block out of service. The run bit is held dropped throughout.
         bCalibrateMoveBusy := FALSE;
-        IF NOT stMotionStage.bError THEN
+        stDS402Drive.nDriveControl.4 := FALSE;
+        tonSettlingTime.IN := FALSE;
+        IF bReset THEN
+            bErrorLatched := FALSE;
+        END_IF
+        IF NOT bErrorLatched
+           AND NOT stMotionStage.bError
+           AND NOT stDS402Drive.stDriveStatus.Bit13_OpModeSpecific THEN
             eStepState := E_MoveState.IDLING;
         END_IF
 
@@ -96,10 +125,15 @@ END_CASE
 
 tonSettlingTime(PT:=T#80MS);
 bHalt := FALSE;
-bReset := FALSE;]]></ST>
+bReset := FALSE;
+]]></ST>
     </Implementation>
     <Method Name="Halt" Id="{054cef2f-a2aa-4334-b8f8-3db255f14cab}">
       <Declaration><![CDATA[METHOD Halt : BOOL
+(*
+    Stop the move in progress. The move reports aborted and the block returns to
+    IDLING; a fault already latched by the block is not affected.
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
@@ -109,6 +143,12 @@ END_VAR
     </Method>
     <Method Name="Reset" Id="{9e18e8d8-fd2f-4f8f-8fc9-d6ef7ef731d6}">
       <Declaration><![CDATA[METHOD Reset : BOOL
+(*
+    Acknowledge a latched fault and abort a move in progress; the caller's reset.
+    The request is held in bReset until the state machine consumes it, so an
+    acknowledge issued while the block is not being called (for example while the
+    drive is in another operating mode) is not lost.
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>

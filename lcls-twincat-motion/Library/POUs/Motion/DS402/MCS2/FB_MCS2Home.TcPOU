@@ -1,31 +1,45 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MCS2Home" Id="{ce23061a-c26c-43ea-9803-dbb2bfd48aba}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Home
+    <Declaration><![CDATA[(*
+    FB_MCS2Home
+    Executes the DS402 manual-mode homing sequence on an MCS2 drive and reports
+    busy / done / aborted to FB_MotionStageMCS2.
+    A drive fault, a drive warning or a failed MC_SetPosition sets
+    stMotionStage.bError and parks the state machine in E_MoveState.ERROR. The
+    fault is latched there: dropping stMotionStage.bError does not leave ERROR -
+    only Reset() (the acknowledge input) releases the latch, and IDLING is
+    re-entered only once the stage and the drive report no active fault.
+    History:
+        2026-11-30  Latch faults until acknowledged (audit finding #1319).
+*)
+FUNCTION_BLOCK FB_MCS2Home
 VAR_INPUT
-    bExecute : BOOL;
+    bExecute             : BOOL;                // Rising edge requests one homing sequence
 END_VAR
 VAR_IN_OUT
-    stDS402Drive         : ST_DS402Drive;
-    stMotionStage        : ST_MotionStage;
+    stDS402Drive         : ST_DS402Drive;       // DS402 drive interface (manual home mode)
+    stMotionStage        : ST_MotionStage;      // Stage interface (error / done handshake)
 END_VAR
 
 VAR_OUTPUT
-    bHomeMoveBusy        : BOOL;
-    bHomeMoveDone        : BOOL;
-    bHomeMoveAborted     : BOOL;
+    bHomeMoveBusy        : BOOL;                // Homing sequence in progress
+    bHomeMoveDone        : BOOL;                // Homing sequence finished, held until the next command
+    bHomeMoveAborted     : BOOL;                // Homing sequence stopped by Halt()
 END_VAR
 VAR
-    eStepState           : E_MoveState := E_MoveState.IDLING;
+    eStepState           : E_MoveState := E_MoveState.IDLING;   // Current state-machine state
     {attribute 'hide'}
-    bReset :  BOOL;
+    bReset               : BOOL;                // One-shot acknowledge / abort request, pulsed by Reset()
     {attribute 'hide'}
-    bHalt : BOOL;
+    bHalt                : BOOL;                // One-shot stop request, pulsed by Halt()
     {attribute 'hide'}
-    tonSettlingTime     : TON;
+    bErrorLatched        : BOOL;                // Latched fault: set on ERROR entry, cleared only by Reset()
     {attribute 'hide'}
-    rtHomeMove               : R_TRIG;
-    fbSetPos: MC_SetPosition;
+    tonSettlingTime      : TON;                 // Settling delay before TargetReached is trusted
+    {attribute 'hide'}
+    rtHomeMove           : R_TRIG;              // bExecute rising-edge detector
+    fbSetPos             : MC_SetPosition;      // NC sync to the drive readback after homing
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -51,6 +65,7 @@ CASE eStepState OF
 
     E_MoveState.INIT:
         IF stMotionStage.bError THEN
+            bErrorLatched := TRUE;
             eStepState := E_MoveState.ERROR;
         ELSE
             // Always run the full homing sequence, even when the drive already
@@ -76,6 +91,7 @@ CASE eStepState OF
         ELSIF stDS402Drive.stDriveStatus.Bit13_OpModeSpecific
            OR stDS402Drive.stDriveStatus.WarningCondition THEN
             stMotionStage.bError := TRUE;
+            bErrorLatched := TRUE;
             eStepState := E_MoveState.ERROR;
         ELSIF tonSettlingTime.Q AND stDS402Drive.stDriveStatus.TargetReached
            AND stDS402Drive.stDriveStatus.Bit12_OpModeSpecific
@@ -111,13 +127,28 @@ CASE eStepState OF
             fbSetPos(Axis := stMotionStage.Axis, Execute := FALSE);
             bHomeMoveBusy := FALSE;
             stMotionStage.bError := TRUE;
+            bErrorLatched := TRUE;
             eStepState := E_MoveState.ERROR;
         END_IF
 
     E_MoveState.ERROR:
+        // The fault is latched here. A dropped stMotionStage.bError must not return
+        // the block to IDLING, or a transient input change would hide the fault from
+        // the caller. Only Reset() - the dedicated acknowledge input - clears the
+        // latch, and the block leaves ERROR only once the stage and the drive report
+        // no active fault, so an acknowledged fault that is still present keeps the
+        // block out of service. The run bit is held dropped throughout.
         bHomeMoveDone := FALSE;
         bHomeMoveBusy := FALSE;
-        IF NOT stMotionStage.bError THEN
+        stDS402Drive.nDriveControl.4 := FALSE;
+        tonSettlingTime.IN := FALSE;
+        IF bReset THEN
+            bErrorLatched := FALSE;
+        END_IF
+        IF NOT bErrorLatched
+           AND NOT stMotionStage.bError
+           AND NOT stDS402Drive.stDriveStatus.Bit13_OpModeSpecific
+           AND NOT stDS402Drive.stDriveStatus.WarningCondition THEN
             eStepState := E_MoveState.IDLING;
         END_IF
 
@@ -125,10 +156,15 @@ END_CASE
 
 tonSettlingTime(PT:=T#80MS);
 bHalt := FALSE;
-bReset := FALSE;]]></ST>
+bReset := FALSE;
+]]></ST>
     </Implementation>
     <Method Name="Halt" Id="{78d12c46-c454-4a04-8c5c-259167f6d305}">
       <Declaration><![CDATA[METHOD Halt : BOOL
+(*
+    Stop the move in progress. The move reports aborted and the block returns to
+    IDLING; a fault already latched by the block is not affected.
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
@@ -138,6 +174,12 @@ END_VAR
     </Method>
     <Method Name="Reset" Id="{5d9bcf8a-a2d5-48c3-b1e1-6c473a08984e}">
       <Declaration><![CDATA[METHOD Reset : BOOL
+(*
+    Acknowledge a latched fault and abort a move in progress; the caller's reset.
+    The request is held in bReset until the state machine consumes it, so an
+    acknowledge issued while the block is not being called (for example while the
+    drive is in another operating mode) is not lost.
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
