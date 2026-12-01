@@ -1,17 +1,25 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MotionPneumaticActuator" Id="{3965ca68-046c-4858-93f1-aaf5b6059f9e}" SpecialFunc="None">
-    <Declaration><![CDATA[(*This function blcok implements a pnuematic actuator. That can be signle or double acting by setting the ibSingleCntrl accordingly*)
+    <Declaration><![CDATA[(*This function block implements a pneumatic actuator. It can be single or double acting, selected with ibSingleCntrl*)
 (* with double acting ibCntrlHold signal should be false, while with single acting the signal should be true*)
+(* Enforced contract: only ibInsertOK and ibRetractOK gate q_bInsert/q_bRetract. ibPMPS_OK and ibOverrideInterlock
+   are declared but not implemented (never read), ST_MotionPneumaticActuator.bILK_OK is never assigned, and the
+   ACT_Logger action is not invoked. The position state is derived from the two limit switches and an
+   E_MotionFFType.PNEUMATIC_MOVE fast fault is raised whenever the actuator is not in RETRACTED or INSERTED.
+   See README.md, section "Pneumatic Actuator", for the full description.*)
 FUNCTION_BLOCK FB_MotionPneumaticActuator
 VAR_INPUT
     (*EPS Interlock Bits*)
-    ibInsertOK: BOOL; (*Actuator can be Inserted*)
-    ibRetractOK: BOOL; (*ACtuator can be retracted*)
-    ibPMPS_OK:BOOL; (*to be linked the Arbiter bit*)
+    ibInsertOK: BOOL; (*TRUE if the actuator may be inserted - gates q_bInsert*)
+    ibRetractOK: BOOL; (*TRUE if the actuator may be retracted - gates q_bRetract*)
+    ibPMPS_OK:BOOL; (*NOT IMPLEMENTED: intended to be linked to the PMPS Arbiter bit, but never read by this block*)
     ibSingleCntrl:BOOL;(* TRUE if Actuator requires one Output signal to be activated, FALSE if its double acting i.e two outputs are required*)
-    ibCntrlHold:BOOL; (* Control Signal must retain its value, must be TRUE in the case of single acting*)
-    ibOverrideInterlock:BOOL; (*if true interlocks are ignored*)
+    ibCntrlHold:BOOL; (* Control Signal must retain its value, must be TRUE in the case of single acting.
+                          The control outputs are self-reset after tLimitSwitchLatchDuration only when
+                          ibSingleCntrl and ibCntrlHold are both FALSE; otherwise they stay latched*)
+    ibOverrideInterlock:BOOL; (*NOT IMPLEMENTED: interlocks cannot be overridden, this input is never read.
+                                  Only ibInsertOK/ibRetractOK gate the outputs*)
     // Reset fault
     {attribute 'pytmc' := '
     pv: FFO_Reset
@@ -33,7 +41,7 @@ VAR_OUTPUT
      field: ONAM TRUE
      field: DESC TRUE if MPS signal is OK
     '}
-    xMPS_OK:BOOL;
+    xMPS_OK:BOOL; (*FALSE whenever eState is MOVING or INVALID - drives the PNEUMATIC_MOVE fast fault*)
 END_VAR
 VAR_IN_OUT
     io_fbFFHWO    :    FB_HardwareFFOutput;
@@ -109,7 +117,9 @@ stPneumaticActuator.bBusy := (stPneumaticActuator.bRetract_SW AND stPneumaticAct
 (* MPS Faults when the actuator is in motion*)
 xMPS_OK := (stPneumaticActuator.eState=E_PnuematicActuatorPositionState.RETRACTED) OR (stPneumaticActuator.eState=E_PnuematicActuatorPositionState.INSERTED);
 (*PMPS PERMISSION*)
-// yet to be implemented
+// Not implemented: ibPMPS_OK is never read and stPneumaticActuator.bILK_OK is never assigned,
+// so the exported :bInterlockOK PV reads FALSE permanently. Interlocks are not overridable either:
+// ibOverrideInterlock is never read. Only ibInsertOK/ibRetractOK gate q_bInsert/q_bRetract.
 
 (* Can't have bRetract_SW and  bInsert_SW both be true*)
 If (stPneumaticActuator.bRetract_SW) AND (stPneumaticActuator.bInsert_SW) THEN

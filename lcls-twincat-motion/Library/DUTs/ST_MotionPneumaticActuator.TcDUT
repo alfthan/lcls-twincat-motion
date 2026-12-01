@@ -51,7 +51,7 @@ STRUCT
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
-    field: DESC True if the actuator has permission to move in either direction
+    field: DESC NOT IMPLEMENTED: always FALSE, PMPS permission
     '}
     bILK_OK: BOOL;
     {attribute 'pytmc' := '
@@ -59,7 +59,7 @@ STRUCT
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
-    field: DESC True if the actuator had permission to be retracted
+    field: DESC True if the actuator may be inserted
     '}
     bInsertOK    :    BOOL;
     {attribute 'pytmc' := '
@@ -67,7 +67,7 @@ STRUCT
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
-    field: DESC True if the actuator had permission to be inserted
+    field: DESC True if the actuator may be retracted
     '}
     bRetractOK    :    BOOL;
 
@@ -127,7 +127,7 @@ STRUCT
     {attribute 'pytmc' := '
      pv: PLC:nErrorId
      io: i
-     field: DESC Error code if nonzero
+     field: DESC NOT USED: always 0, see sErrorMessage
     '}
     nErrorId: UDINT;
     // Message to identify the error state
