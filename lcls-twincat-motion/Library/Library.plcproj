@@ -483,6 +483,12 @@
     <Compile Include="POUs\Motion\Utils\F_MotionErrorCodeLookup.TcPOU">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="POUs\Motion\Utils\FB_SanitizeLREAL.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="POUs\Motion\Utils\F_IsFiniteLREAL.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="POUs\MotorTesting\FB_MicroStepCountTest.TcPOU">
       <SubType>Code</SubType>
     </Compile>
@@ -679,6 +685,9 @@
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="Tests\FB_PowerEnableMode_Test.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
+    <Compile Include="Tests\FB_SanitizeLREAL_Test.TcPOU">
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="Tests\FB_MotionBacklashCompensation_Test.TcPOU">
