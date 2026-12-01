@@ -97,7 +97,7 @@ ffUnknown(
 ftTripCount(CLK:=ffBeamParamsOk.i_xOK);
 
 IF ftTripCount.Q THEN
-    nTripCount := MIN(nTripCount + 1, 5);
+    nTripCount := MIN(nTripCount + 1, nMaxTrips);
 END_IF
 
 tonTripCount(
@@ -111,7 +111,7 @@ END_IF
 // This is required for non-autoresetting FBs to come up in a beam permitted state
 ffDebounce.i_xReset := bFirstCycle OR nTripCount=0;
 ffDebounce(
-    i_xOK := nTripCount < 5,
+    i_xOK := nTripCount < nMaxTrips,
     i_DevName := sDeviceName,
     i_Desc := 'Tripped beam parameter mismatch off/on too many times, hold off',
     i_TypeCode := E_MotionFFType.TOO_MANY_TRIPS,
