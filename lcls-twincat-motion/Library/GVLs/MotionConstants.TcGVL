@@ -15,6 +15,15 @@ VAR_GLOBAL CONSTANT
     If you are not sure how many motors are used per state block, check MOTION_GVL.nMaxStateMotorCount
     *)
     MAX_STATE_MOTORS: UINT := 3;
+    (*
+    Motor-encoder diagnostic code band (vendor: 0x44nn).
+    An axis or drive error whose code falls inside these bounds is treated as an
+    encoder fault. The bounds are hardware dependent, so they are declared once
+    here and reused by every block that has to classify an encoder error
+    (position save/restore and the fast fault outputs).
+    *)
+    ENC_ERROR_ID_MIN: UDINT := 16#4400;
+    ENC_ERROR_ID_MAX: UDINT := 16#44FF;
 END_VAR]]></Declaration>
   </GVL>
 </TcPlcObject>

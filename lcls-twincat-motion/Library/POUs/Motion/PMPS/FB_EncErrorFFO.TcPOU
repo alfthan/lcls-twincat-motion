@@ -23,8 +23,8 @@ VAR_OUTPUT
 END_VAR
 VAR
     fbNCErrorFFO: FB_NCErrorFFO := (
-        nLowErrorId := 16#4400,
-        nHighErrorId := 16#44FF,
+        nLowErrorId := MotionConstants.ENC_ERROR_ID_MIN,
+        nHighErrorId := MotionConstants.ENC_ERROR_ID_MAX,
         sDesc := 'Encoder error');
 END_VAR
 ]]></Declaration>
