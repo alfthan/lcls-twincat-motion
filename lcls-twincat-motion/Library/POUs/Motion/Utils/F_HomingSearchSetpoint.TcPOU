@@ -1,0 +1,88 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="F_HomingSearchSetpoint" Id="{3625671d-b3f5-4ebb-aa35-349be98b7690}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION F_HomingSearchSetpoint : LREAL
+(*
+    Purpose: derive and validate the MC_SetPosition setpoint that shifts the axis
+    coordinate frame so the NC static soft limit cannot stop a homing search jog.
+
+    Usage: call before commanding a homing search move and pass the returned setpoint to
+    MC_SetPosition only when bValid is TRUE. Command nothing when bShiftRequired is FALSE:
+    the static limit in the search direction is then already inactive and the search jog
+    runs on the hardware limit switch alone.
+
+    Objectives:
+    - Never request a position that is unrelated to the axis' configured travel span.
+    - Reject (bValid := FALSE) an axis whose configured limits are unavailable, inverted,
+      non-finite or implausibly large, instead of writing an unchecked setpoint.
+
+    Behaviour: writing position X with MC_SetPosition shifts the frame so the static limit
+    in the search direction lies (soft end in that direction - X) away from the axis'
+    current physical position, independent of where the axis is. Shifting the frame by one
+    full configured travel span therefore leaves a full span of travel available before the
+    static limit is reached, and the requested position stays within one configured span of
+    the configured range.
+
+    History: 2026-12 - added to replace the fixed, out-of-range search setpoints
+    (-99999999/99999999) that FB_MotionHoming used to write to defeat the soft limits.
+    Author: PCDS
+*)
+VAR_INPUT
+    // TRUE: the search moves in the positive direction
+    bSearchForward: BOOL;
+    // TRUE: the NC static limit in the search direction is active
+    bSoftEndEnabled: BOOL;
+    // Configured NC static minimum limit in EU
+    fSoftEndMin: LREAL;
+    // Configured NC static maximum limit in EU
+    fSoftEndMax: LREAL;
+    // Largest frame offset this project allows, in EU
+    fMaxFrameOffset: LREAL;
+END_VAR
+VAR_OUTPUT
+    // TRUE: the returned setpoint may be commanded
+    bValid: BOOL;
+    // TRUE: MC_SetPosition must be used before the search jog
+    bShiftRequired: BOOL;
+END_VAR
+VAR
+    // Configured travel span in EU
+    fSpan: LREAL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[bValid := FALSE;
+bShiftRequired := FALSE;
+F_HomingSearchSetpoint := 0.0;
+
+// No static limit in the search direction: the jog is bounded by the hardware limit switch
+IF NOT bSoftEndEnabled THEN
+    bValid := TRUE;
+    RETURN;
+END_IF
+
+// The requested shift is one configured travel span, so the configured limits must bound
+// a usable span. This rejects an unread parameter set (both ends zero), an inverted pair
+// and non-finite values (a comparison against NaN is always FALSE).
+fSpan := fSoftEndMax - fSoftEndMin;
+IF NOT (fSpan > 0.0) THEN
+    RETURN;
+END_IF
+
+// Reject an implausible span rather than shifting the frame by an absurd amount
+IF fSpan > fMaxFrameOffset THEN
+    RETURN;
+END_IF
+
+// Shift the frame so the far soft end sits a full span beyond the search direction limit
+IF bSearchForward THEN
+    F_HomingSearchSetpoint := fSoftEndMin - fSpan;
+ELSE
+    F_HomingSearchSetpoint := fSoftEndMax + fSpan;
+END_IF
+
+bShiftRequired := TRUE;
+bValid := TRUE;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

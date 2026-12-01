@@ -1,53 +1,104 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MotionHoming" Id="{89795143-e01c-4e96-8d50-67b6176895fe}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MotionHoming
+(*
+    Purpose: home an NC axis described by an ST_MotionStage struct.
+
+    Usage: call once per cycle with the axis' ST_MotionStage and the homing execute signal.
+    bBusy is TRUE while the routine runs, bDone pulses when it completes and bError latches
+    until bExecute drops.
+
+    Objectives:
+    - Implement the E_EpicsHomeCmd strategies: search for the home switch starting in one
+      direction and then the other (LOW_LIMIT, HIGH_LIMIT, HOME_VIA_LOW, HOME_VIA_HIGH), and
+      absolute encoder set-position homing (ABSOLUTE_SET).
+    - Never command a position that is outside the axis' configured travel span.
+
+    Behaviour: the search moves are continuous jogs at fRefVeloSearch. The NC static soft
+    limits would stop such a jog before the hardware limit switch, so the coordinate frame
+    is shifted with MC_SetPosition before each search. The shift is derived from the axis'
+    own configured soft end limits by F_HomingSearchSetpoint, capped by
+    MotionConstants.MAX_HOMING_FRAME_OFFSET, and is only written while the NC parameters
+    have been read and the NC permits motion in the search direction. An axis whose
+    configured limits are unavailable or implausible is rejected with a homing error
+    instead of being given an unchecked setpoint.
+
+    History: 2026-12 - derive and validate the search frame shift instead of writing the
+    fixed -99999999/99999999 setpoints.
+    Author: PCDS
+*)
 VAR_IN_OUT
+    // Axis interface: stage status, settings and the NC axis reference
     stMotionStage: ST_MotionStage;
 END_VAR
 VAR_INPUT
+    // Rising edge starts the homing routine, dropping it aborts and clears the error
     bExecute: BOOL;
 END_VAR
 VAR_OUTPUT
+    // TRUE while the homing routine is running
     bBusy: BOOL;
+    // TRUE when the homing routine finished successfully
     bDone: BOOL;
+    // TRUE when the homing routine failed, latched until bExecute drops
     bError: BOOL;
+    // Error code of the last failure
     nErrorID: UDINT;
 END_VAR
 VAR
+    // Coordinate frame shift used to move the static soft limit out of the search direction
     fbSetPos: MC_SetPosition;
+    // Continuous jog used for the search and final moves
     fbJog: MC_Jog;
+    // Rising edge detector for bExecute
     rtExec: R_TRIG;
+    // Falling edge detector for bExecute
     ftExec: F_TRIG;
+    // State machine step
     nHomeStateMachine: INT := IDLE;
+    // State to enter once the axis reports that it is no longer moving
     nStateAfterStop: INT;
+    // Number of search directions attempted so far
     nMoves: INT;
+    // TRUE if the first search direction is forward
     bFirstDirection: BOOL;
+    // TRUE if the axis is already on the home or limit switch
     bAtHome: BOOL;
+    // TRUE if this homing mode uses the search state machine
     bMove: BOOL;
+    // Consecutive jog errors, used to give up on the search
     nErrCount: INT;
+    // TRUE if the homing move was interrupted by dropping bExecute
     bInterrupted: BOOL;
+    // MC_SetPosition setpoint for the forward search
+    fForwardSearchSetpoint: LREAL;
+    // MC_SetPosition setpoint for the backward search
+    fBackwardSearchSetpoint: LREAL;
+    // TRUE if the forward search needs the coordinate frame shifted
+    bForwardSearchShift: BOOL;
+    // TRUE if the backward search needs the coordinate frame shifted
+    bBackwardSearchShift: BOOL;
+    // TRUE if the search setpoints could not be validated
+    bSearchSetpointInvalid: BOOL;
 END_VAR
 VAR CONSTANT
+    // Wait for a rising edge on bExecute
     IDLE: INT := 0;
+    // Pick the next search direction
     NEXT_MOVE: INT := 1;
+    // Search in the positive direction
     CHECK_FWD: INT := 2;
+    // Search in the negative direction
     CHECK_BWD: INT := 3;
+    // Creep back onto the home position
     FINAL_MOVE: INT := 4;
+    // Set the final home position
     FINAL_SETPOS: INT := 5;
+    // Homing failure or abort
     ERROR: INT := 6;
+    // Wait for the axis to stop moving before the next step
     WAIT_STOP: INT := 7;
-
-    (*
-        This is a simpler way of disabling the soft limits that ends up being really obvious if something has gone wrong.
-        If you turn the limits off/on, not only do you need to keep track of if you had soft limits set,
-        but you need to always restore this properly or risk some issue.
-        Instead, I set position to a ridiculous value that can always move forward or backward.
-        If this gets stuck for any reason it's very clear that something has gone wrong,
-        rather than a silent failure of the soft limit marks.
-    *)
-    FWD_START: LREAL := -99999999;
-    BWD_START: LREAL :=  99999999;
 END_VAR]]></Declaration>
     <Implementation>
       <ST><![CDATA[

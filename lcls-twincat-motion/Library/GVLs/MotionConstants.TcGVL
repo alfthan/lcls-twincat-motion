@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <GVL Name="MotionConstants" Id="{82935be4-17a5-42af-bb80-6817aae62409}" ParameterList="True">
     <Declaration><![CDATA[{attribute 'qualified_only'}
@@ -15,6 +15,17 @@ VAR_GLOBAL CONSTANT
     If you are not sure how many motors are used per state block, check MOTION_GVL.nMaxStateMotorCount
     *)
     MAX_STATE_MOTORS: UINT := 3;
+    (*
+    Largest coordinate frame offset, in engineering units, that the homing routine may
+    request from the axis when it shifts the NC static soft limit out of the way of a
+    search move. The offset is normally derived from the axis' own configured soft end
+    limits (see F_HomingSearchSetpoint); this cap only exists so that an axis whose
+    configured travel span is implausible (for example an unread or mis-scaled parameter
+    set) is rejected instead of being given an absurd setpoint.
+    This is reconfigurable at the project level for axes whose travel span in engineering
+    units is larger than the default.
+    *)
+    MAX_HOMING_FRAME_OFFSET: LREAL := 1.0E9;
 END_VAR]]></Declaration>
   </GVL>
 </TcPlcObject>
