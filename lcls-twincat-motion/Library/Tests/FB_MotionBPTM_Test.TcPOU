@@ -38,6 +38,7 @@ TestInit();
 Test3dMove();
 TestNoMove();
 TestCount();
+TestTimeoutNoMove();
 
 ]]></ST>
     </Implementation>
@@ -439,6 +440,126 @@ fbSubSysIO(
     LA:=fbArbiter,
     FFO:=fbFFHWO,
 );]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestTimeoutNoMove" Id="{9f2c8c9e-2f5f-4f0b-9a1e-2d7c6b5f4a11}">
+      <Declaration><![CDATA[METHOD TestTimeoutNoMove
+(*
+    If we are configured to not move on an arbiter timeout,
+    the wait for the arbiter/BPTM must still be bounded and must still fault.
+    Without the fault, the transition would wait forever with no indication of failure.
+*)
+VAR_INST
+    fbBptm: FB_MotionBPTM;
+    fbArbiter: FB_Arbiter(3);
+    fbFFHWO: FB_HardwareFFOutput := (bAutoReset := TRUE);
+
+    nState: UINT;
+    tonTimer: TON;
+    tonGuard: TON;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[
+TEST('TestTimeoutNoMove');
+
+// Watchdog for the test as a whole
+tonTimer(
+    IN:=TRUE,
+    PT:=T#5s,
+);
+IF tonTimer.Q THEN
+    nState := 3;
+END_IF
+// Sanity check: the fault must not show up before tArbiterTimeout has elapsed
+tonGuard(
+    IN:=TRUE,
+    PT:=T#100ms,
+);
+
+CASE nState OF
+    0:
+        // Request a move. There is no arbiter subsystem IO in this test,
+        // so the requests are never acknowledged and the BPTM waits on the arbiter.
+        SetMotorStartup();
+        fbBptm(
+            astMotionStage:=astMotionStage,
+            fbArbiter:=fbArbiter,
+            fbFFHWO:=fbFFHWO,
+            stGoalParams:=stGoal2,
+            stTransParams:=stTrans,
+            nActiveMotorCount:=3,
+            bEnable:=TRUE,
+            bAtState:=FALSE,
+            tArbiterTimeout:=T#200ms,
+            bMoveOnArbiterTimeout:=FALSE,
+        );
+        fbFFHWO.EvaluateOutput();
+        AssertFalse(
+            fbBptm.bTransitionAuthorized,
+            'Transition authorized before the arbiter timeout',
+        );
+        AssertFalse(
+            fbFFHWO.q_xFastFaultOut,
+            'Fault before the arbiter timeout elapsed',
+        );
+        nState := 1;
+    1:
+        // Keep waiting: the timeout must fault even though we never authorize a move
+        SetMotorStartup();
+        fbBptm(
+            astMotionStage:=astMotionStage,
+            fbArbiter:=fbArbiter,
+            fbFFHWO:=fbFFHWO,
+            stGoalParams:=stGoal2,
+            stTransParams:=stTrans,
+            nActiveMotorCount:=3,
+            bEnable:=TRUE,
+            bAtState:=FALSE,
+            tArbiterTimeout:=T#200ms,
+            bMoveOnArbiterTimeout:=FALSE,
+        );
+        fbFFHWO.EvaluateOutput();
+        IF fbBptm.bTransitionAuthorized THEN
+            AssertFalse(
+                fbBptm.bTransitionAuthorized,
+                'Transition authorized on timeout with bMoveOnArbiterTimeout FALSE',
+            );
+            nState := 2;
+        ELSIF fbFFHWO.q_xFastFaultOut THEN
+            AssertTrue(
+                tonGuard.Q,
+                'Timeout fault raised before the arbiter timeout elapsed',
+            );
+            nState := 4;
+        END_IF
+    2:
+        // Failure: we should never be authorized in this configuration
+        AssertFalse(
+            fbBptm.bTransitionAuthorized,
+            'Transition authorized on timeout with bMoveOnArbiterTimeout FALSE',
+        );
+        TEST_FINISHED();
+    3:
+        // Failure: the unbounded wait - no fault was ever raised
+        AssertFalse(
+            tonTimer.Q,
+            'Timeout in test: waiting for the arbiter never faulted',
+        );
+        TEST_FINISHED();
+    4:
+        // Success: the timeout faulted while the transition stayed unauthorized
+        AssertFalse(
+            fbBptm.bTransitionAuthorized,
+            'Transition authorized on timeout with bMoveOnArbiterTimeout FALSE',
+        );
+        AssertTrue(
+            fbFFHWO.q_xFastFaultOut,
+            'No arbiter timeout fault while waiting with bMoveOnArbiterTimeout FALSE',
+        );
+        TEST_FINISHED();
+END_CASE
+]]></ST>
       </Implementation>
     </Method>
   </POU>

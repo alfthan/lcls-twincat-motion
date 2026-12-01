@@ -32,7 +32,9 @@ VAR_INPUT
     sDeviceName: STRING;
     // How long to wait for parameters before timing out
     tArbiterTimeout: TIME := T#1s;
-    // Whether to fault and move on timeout (TRUE) or to wait (FALSE)
+    // TRUE: authorize the transition when we time out waiting on the arbiter/BPTM.
+    // FALSE: never authorize the transition on timeout.
+    // Either way the timeout is detected and faults; this only decides whether we move.
     bMoveOnArbiterTimeout: BOOL := TRUE;
     // Set to TRUE when it is safe to reset the BPTM timeout fast fault, to reset it early.
     bResetBPTMTimeout: BOOL;
@@ -92,11 +94,13 @@ tonArbiter(
     PT:=tArbiterTimeout,
     Q=>bArbiterTimeout,
 );
+// bMoveOnArbiterTimeout only decides whether the timeout also authorizes the move
 bTransitionAuthorized := bInternalAuth OR (bArbiterTimeout AND bMoveOnArbiterTimeout);
 
-// Trip the beam for BPTM timeouts if we want to move
+// Trip the beam for BPTM timeouts. The fault is unconditional: a timeout always ends the wait
+// and always faults, so that bMoveOnArbiterTimeout cannot remove the bound on the wait.
 // Only reset at safe beam OR at no bptm errors (some other FF should catch additional issues)
-ffBPTMTimeoutAndMove.i_xOK := NOT (bArbiterTimeout AND bMoveOnArbiterTimeout AND bEnable);
+ffBPTMTimeoutAndMove.i_xOK := NOT (bArbiterTimeout AND bEnable);
 ffBPTMTimeoutAndMove.i_xReset S= bResetBPTMTimeout OR (bptm.bDone AND NOT bptm.bError);
 ffBPTMTimeoutAndMove.i_xReset R= NOT ffBPTMTimeoutAndMove.i_xOK;
 ffBPTMTimeoutAndMove.i_xReset := ffBPTMTimeoutAndMove.i_xReset OR NOT bEnable;
