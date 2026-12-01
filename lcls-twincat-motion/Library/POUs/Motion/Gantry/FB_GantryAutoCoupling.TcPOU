@@ -37,8 +37,10 @@ gantry_diff_limit(Penc:=MasterEnc, SEnc:=SlaveEnc, GantDiffTol:=Master.nGantryTo
                   PLimFwd=>Master.bGantryForwardEnable, PLimBwd=>Master.bGantryBackwardEnable,
                   SLimFwd=>Slave.bGantryForwardEnable, SLimBwd=>Slave.bGantryBackwardEnable);
 
-// Coupling Status Bit
-bGantryAlreadyCoupled := Master.Axis.NcToPlc.CoupleState=1 AND Slave.Axis.NcToPlc.CoupleState=3;
+// Coupling Status Bit: the master axis reports coupled-master, the slave axis coupled-slave
+// (state encodings named in NC_GVL)
+bGantryAlreadyCoupled := Master.Axis.NcToPlc.CoupleState = NC_GVL.K_NC_COUPLE_STATE_COUPLED_MASTER AND
+                         Slave.Axis.NcToPlc.CoupleState = NC_GVL.K_NC_COUPLE_STATE_COUPLED_SLAVE;
 
 fbSetEnables(stMotionStage:=Master);
 fbSetEnables(stMotionStage:=Slave);

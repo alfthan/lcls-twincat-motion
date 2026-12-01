@@ -1,0 +1,39 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <GVL Name="NC_GVL" Id="{91967E89-87D8-4DBE-9E77-2950059B56CA}">
+    <Declaration><![CDATA[{attribute 'qualified_only'}
+(*
+    NC_GVL
+    Named constants for the state words the TwinCAT NC reports in
+    ST_MotionStage.Axis.NcToPlc.
+
+    Purpose:
+        Give the NC state encodings that the library compares against a single
+        named home, so that a comparison reads as the state it means instead of
+        a bare number, and a differing encoding is changed here rather than at
+        every comparison site.
+
+    Usage:
+        NC_GVL.K_NC_COUPLE_STATE_COUPLED_MASTER   // NcToPlc.CoupleState: this axis is the master
+        NC_GVL.K_NC_COUPLE_STATE_COUPLED_SLAVE    // NcToPlc.CoupleState: this axis is the slave
+
+    Objectives:
+        - No bare NcToPlc.CoupleState literal anywhere in the motion library.
+        - Every value named after its NC meaning, never its number.
+
+    History:
+        2026-12-01 ai-agent (task 831): initial declaration; replaces the
+        CoupleState literals 1 and 3 in FB_GantryAutoCoupling
+        (audit finding 1328).
+*)
+VAR_GLOBAL CONSTANT
+    (*
+        Values of AXIS_REF.NcToPlc.CoupleState (UDINT) for a gear-coupled axis pair.
+        These are fixed encodings of the TwinCAT NC and are not tunable: do not
+        redefine them per project, correct them here if the NC encoding differs.
+    *)
+    K_NC_COUPLE_STATE_COUPLED_MASTER : UDINT := 1; // axis is the master of a coupling
+    K_NC_COUPLE_STATE_COUPLED_SLAVE  : UDINT := 3; // axis is the slave of a coupling
+END_VAR]]></Declaration>
+  </GVL>
+</TcPlcObject>
