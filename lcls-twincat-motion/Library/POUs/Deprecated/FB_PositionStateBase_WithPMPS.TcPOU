@@ -4,30 +4,149 @@
     <Declaration><![CDATA[{attribute 'obsolete' := 'Use FB_PositionStatePMPS1D instead'}
 FUNCTION_BLOCK FB_PositionStateBase_WithPMPS EXTENDS FB_PositionStateBase
 (*
-    Handles EPICS moves between multiple states for a single axis with PMPS.
-    Should be subclassed for a specific enumSet and enumGet.
-    See body comment  or FB_PositionStateInOut_WithPMPS for an implementation example.
+    FB_PositionStateBase_WithPMPS - EPICS moves between multiple states for a
+    single axis, gated by PMPS beam-parameter checks.
+
+    PURPOSE
+        FB_PositionStateBase with the PMPS layer added: a request to move to
+        another state is registered with the arbiter as a beam-parameter
+        request, the move waits until that transition is authorized, and the
+        beam parameters required by the state the axis is currently in are
+        compared against the current beam every cycle and raised as fast
+        faults on the hardware fast-fault output when they are not met.
+        The inherited state machine (state detection, the move itself and the
+        busy/done/error bookkeeping) stays in FB_PositionStateBase; this block
+        adds fbStatePMPS and the encoder-error fast fault, and its Exec action
+        runs StateHandler() first and then PMPSHandler().
+
+    USAGE
+        Do not instantiate this block directly: subclass it so that EPICS
+        enums exist to translate setState and getState, then call Exec() once
+        per PLC cycle from the subclass body:
+
+            <something to fill arrStates>
+            setState := enumSet;
+            Exec();
+            enumGet := getState;
+            enumSet := setState;
+
+        FB_PositionStateInOut_WithPMPS is the in-repo example for a simple
+        IN/OUT axis. Wire fbArbiter and fbFFHWO to the arbiter and the
+        fast-fault output of the PLC, and set sPmpsDeviceName and
+        sTransitionKey to the names this device uses in the PMPS database.
+        The database is not read here: fbStatePMPS is handed
+        PMPS_GVL.BP_jsonDoc, as loaded by MOTION_GVL.fbPmpsFileReader.
+
+        DEPRECATED - kept so that projects which already instantiate this
+        block keep compiling. New code uses FB_PositionStatePMPS1D, or
+        FB_PositionStatePMPS1D_InOut for a simple IN/OUT axis.
+
+    OBJECTIVES
+        - Do not move into a state whose beam parameters the current beam does
+          not satisfy: the transition must be authorized by the arbiter before
+          the axis is allowed to move.
+        - Do not hang silently when that authorization never arrives: the wait
+          is bounded by tArbiterTimeout. On expiry the axis either keeps
+          waiting for beam it may never get (bMoveOnArbiterTimeout FALSE) or
+          is allowed to move while a fast fault says the beam was not matched
+          (bMoveOnArbiterTimeout TRUE).
+        - Fault rather than keep scanning when the running beam is worse than
+          the state the axis sits in, and leave that fast fault latched for an
+          operator to reset unless bBPOKAutoReset says the state can take
+          full beam.
+        - Keep the state-machine bookkeeping in the base block and the PMPS
+          bookkeeping here, so a subclass only has to define its enums.
+
+    HISTORY
+        2020-07-10 / Zachary Lentz
+            Block created in the position-state rework, as
+            Library/POUs/Motion/States/FB_PositionStateBase_WithPMPS.TcPOU.
+        2020-09-15 / Zachary Lentz
+            PMPS PV pragma added to fbStatePMPS so its state is published.
+        2020-10-14 / Zachary Lentz
+            Pragma moved to the highest-level caller so that the EPICS put
+            takes effect; an accidentally changed PV name fixed the same day.
+        2022-03-09 / nwaters
+            bBPOKAutoReset input added and passed through to the
+            beam-parameter fast fault.
+        2022-11-11 .. 2022-12-13 / Zachary Lentz
+            PMPS database reading moved into the library, and the manually
+            supplied transition beam replaced by a lookup on sTransitionKey.
+        2023-03-15 / Zachary Lentz
+            Deprecated: moved to POUs/Deprecated, obsolete attribute added
+            2023-05-26, so existing projects keep compiling.
+        2026-12-01 / Scirix Agent
+            Added this header and a comment on every declaration, stating
+            meaning and units; comment-only change, no declaration or
+            behaviour change (convention conv_321640e095c0).
+
+    NOTE
+        stMotionStage, arrStates, bEnable, bReset, setState, getState and the
+        bError / nErrorId / sErrorMessage / bBusy / bDone outputs are
+        inherited from FB_PositionStateBase and are documented there.
 *)
 VAR_IN_OUT
+    // The arbiter of the PLC. The beam-parameter request for the requested
+    // transition and for every state is added to and removed from this
+    // instance, and its answer decides whether the transition is authorized.
+    // Required, not optional: this block calls it every cycle.
     fbArbiter: FB_Arbiter;
+    // The fast-fault output of the PLC. The beam-parameter, arbiter-timeout and
+    // encoder-error fast faults of this axis are registered on it. Required, not
+    // optional: leave the reference unassigned and none of them can register,
+    // so a fault would not trip the beam.
     fbFFHWO: FB_HardwareFFOutput;
 END_VAR
 VAR_INPUT
+    // Name of this device as it appears in the PMPS database; used for the
+    // database lookup and on the PMPS diagnostic screens. A key, so no units.
     sPmpsDeviceName: STRING;
+    // Name of the transition state to look up in the PMPS database: the beam
+    // parameters that apply while the axis moves between two states, as
+    // opposed to those of the states themselves. A key, so no units.
     sTransitionKey: STRING;
     {attribute 'pytmc' := '
         pv: PMPS:ARB:ENABLE
         io: io
     '}
+    // Set to TRUE to run the transition check through the arbiter and let PMPS
+    // hold moves. FALSE bypasses the arbiter entirely - its requests are
+    // cleared, the transition check is skipped and the axis no longer waits for
+    // beam authorization - so it removes the PMPS protection while it is FALSE
+    // and belongs to maintenance only. Operator-writable on EPICS as
+    // PMPS:ARB:ENABLE (io: io).
     bArbiterEnabled: BOOL := TRUE;
+    // Longest time to wait for the arbiter to authorize a transition, in TIME
+    // units (1 ms resolution on TwinCAT; the default T#1s is 1 second).
+    // T#0s disables the timeout, i.e. the wait for authorization is then
+    // unbounded; do not leave it there on a machine in operation.
     tArbiterTimeout: TIME := T#1s;
+    // What to do when tArbiterTimeout expires without authorization: TRUE
+    // lets the move proceed and raises the "BPTM Timeout" fast fault to record
+    // that the beam was not matched; FALSE keeps the axis waiting for beam it
+    // may never get. Boolean, so no units.
     bMoveOnArbiterTimeout: BOOL := TRUE;
+    // Extra tolerance added around the goal state's own position bounds when
+    // deciding whether a move is allowed, in the axis position units of
+    // ST_PositionState.fPosition (typically mm on a linear axis) - NOT encoder
+    // counts. Only the magnitude is used (ABS), so the sign is irrelevant; 0
+    // means the state's bounds apply exactly.
     fStateBoundaryDeadband: LREAL := 0;
+    // Passed to the beam-parameter fast fault as its auto-reset flag: TRUE
+    // lets that fault clear itself as soon as the beam is OK for the current
+    // state (non-latching); FALSE leaves it latched until an operator resets
+    // it. Default FALSE, i.e. latched. Boolean, so no units.
     bBPOKAutoReset: BOOL := False;
 END_VAR
 VAR
+    // The PMPS half of this block: owns the arbiter requests, the transition
+    // timeout and the beam-parameter / timeout / unknown-state fast faults.
+    // Published to EPICS under the PMPS: prefix by the pragma.
     {attribute 'pytmc' := 'pv: PMPS'}
     fbStatePMPS: FB_PositionStatePMPS;
+    // Trips the fast-fault output on an NC axis error in the encoder error
+    // range (16#4400..16#44FF); called with bAutoReset:=TRUE, so it clears
+    // itself once the error is gone instead of latching like the beam faults.
     fbEncErrFFO: FB_EncErrorFFO;
 END_VAR
 ]]></Declaration>
