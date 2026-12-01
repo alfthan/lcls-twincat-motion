@@ -9,6 +9,9 @@ TYPE E_LCLSMotionError :
     UNSAFE := 16#7901,
     INVALID := 16#7902,
     MCS2_FAULT := 16#7903,
+    // An asynchronous drive request (CoE SDO write, NC or ADS request) did not
+    // complete inside its timeout: the request is dropped and reported as failed
+    COMM_TIMEOUT := 16#7905,
     TEST := 16#FFFF
 ) UDINT;
 END_TYPE

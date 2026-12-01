@@ -54,6 +54,12 @@ VAR
     nHomeOffs                   : DINT;
     tonStartUp : TON;
     bErrorAcknowledge: BOOL;
+    // Per-request communication watchdog: bounds every asynchronous CoE SDO write
+    tonSdoWriteTimeout : TON;
+    // How long a single SDO write may stay busy before it is reported as a fault
+    tSdoWriteTimeout : TIME := T#2S;
+    // Diagnostic text reported when an SDO write times out
+    sMsgSdoWriteTimeout : STRING := 'Timed out waiting for the drive to accept the home parameters (CoE SDO write)';
 END_VAR
 ]]></Declaration>
     <Implementation>
@@ -69,7 +75,10 @@ IF bEnable THEN
         PT := T#4S
     );
 
-    IF NOT tonStartUp.Q AND nHomingStep <> IDLE AND NOT bForceSequentialSDOs THEN
+    // A latched fault may only be cleared by acknowledging it, so it must survive
+    // this startup-timer reset as well.
+    IF NOT tonStartUp.Q AND nHomingStep <> IDLE AND nHomingStep <> ERROR
+        AND NOT bForceSequentialSDOs THEN
         nHomingStep := IDLE;
     END_IF
 
@@ -77,6 +86,7 @@ IF bEnable THEN
         nHomingStep            := IDLE;
         stMotionStage.bError   := FALSE;
         stMotionStage.nErrorId := 0;
+        stMotionStage.sCustomErrorMessage := '';
         bErrorAcknowledge      := FALSE;
     END_IF
 
@@ -88,7 +98,41 @@ IF bEnable THEN
     ftHomeOffsSetDone       (CLK := fbSetHomeOffs.bBusy);
     ftReferencingOptSetDone (CLK := fbReferencingOptWrite.bBusy);
 
-    IF tonStartUp.Q OR bForceSequentialSDOs THEN
+    // Per-request communication watchdog. bBusy is TRUE only while the SDO write
+    // that owns it is still outstanding, so this timer bounds one request instead of
+    // the whole sequence: it restarts whenever the last write finishes and disarms
+    // when nothing is in flight. Without it, a write that never clears bBusy
+    // (fieldbus loss, rejected SDO) would hold the sequence in its step forever.
+    tonSdoWriteTimeout(
+        IN := fbSetHomeVeloFast.bBusy
+           OR fbSetHomeVeloSlow.bBusy
+           OR fbSetHomeAcc.bBusy
+           OR fbSetHomeOffs.bBusy
+           OR fbReferencingOptWrite.bBusy,
+        PT := tSdoWriteTimeout
+    );
+
+    IF tonSdoWriteTimeout.Q THEN
+        // Expiry is an explicit, latched fault: drop every pending request so the CoE
+        // mailbox is released, report the timeout with diagnostic text, and hold in
+        // ERROR until it is acknowledged. bExecute has to fall here, otherwise the
+        // sequence would simply re-arm the write it just gave up on.
+        fbSetHomeVeloFast.bExecute     := FALSE;
+        fbSetHomeVeloSlow.bExecute     := FALSE;
+        fbSetHomeAcc.bExecute          := FALSE;
+        fbSetHomeOffs.bExecute         := FALSE;
+        fbReferencingOptWrite.bExecute := FALSE;
+        bHomingParamsSet               := FALSE;
+        stMotionStage.bError              := TRUE;
+        stMotionStage.nErrorId            := E_LCLSMotionError.COMM_TIMEOUT;
+        stMotionStage.sCustomErrorMessage := sMsgSdoWriteTimeout;
+        nHomingStep                       := ERROR;
+        tonSdoWriteTimeout(IN := FALSE);
+    END_IF
+
+    // An unacknowledged communication fault also keeps the parallel-write path
+    // below off, so a timed-out request cannot be re-armed by it either.
+    IF tonStartUp.Q OR bForceSequentialSDOs OR nHomingStep = ERROR THEN
         CASE nHomingStep OF
             IDLE:
                 bHomingParamsSet               := FALSE;
@@ -286,6 +330,9 @@ IF bEnable THEN
                      OR fbSetHomeAcc.bBusy
                      OR fbSetHomeOffs.bBusy
                      OR fbReferencingOptWrite.bBusy;
+ELSE
+    // Disabled: no request may be in flight, so drop the per-request watchdog.
+    tonSdoWriteTimeout(IN := FALSE);
 END_IF]]></ST>
     </Implementation>
     <Method Name="ScaleHomingParams" Id="{2c5b56b0-7eaa-4a13-8084-de781b4be994}">
