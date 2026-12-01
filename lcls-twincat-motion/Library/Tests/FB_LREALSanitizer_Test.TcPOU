@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_LREALSanitizer_Test" Id="{faa42cc6-d744-4271-9100-8a02f4ec8126}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_LREALSanitizer_Test EXTENDS FB_TestSuite
+(*
+    Unit tests for FB_LREALSanitizer.
+
+    Covers acceptance of finite in-range samples, rejection of out-of-range and
+    misconfigured-range samples, the last-trusted-value hold, the bEnable input
+    and the bReset behavior.
+
+    History:
+        2026-12-01  Created with the sanitizer (audit finding #371).
+*)]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[TestAcceptsValidSample();
+TestHoldsLastTrustedValue();
+TestRejectsMisconfiguredRange();
+TestDisableRejects();
+TestResetClears();]]></ST>
+    </Implementation>
+    <Method Name="TestAcceptsValidSample" Id="{a6d131de-f765-40e9-8c0f-e317e54c648b}">
+      <Declaration><![CDATA[METHOD TestAcceptsValidSample
+VAR
+    // Block under test
+    fbSanitizer: FB_LREALSanitizer;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestAcceptsValidSample');
+
+// Nothing is trusted before the first sample has been seen
+AssertEquals_BOOL(FALSE, fbSanitizer.bValueTrusted, 'No value may be trusted before the first sample');
+AssertEquals_LREAL(0.0, fbSanitizer.fValue, 0.0, 'Held value must start at zero');
+
+// A finite in-range sample is published as-is
+fbSanitizer(fRawValue:=12.5, fMinValue:=-100.0, fMaxValue:=100.0);
+AssertEquals_BOOL(TRUE, fbSanitizer.bValid, 'An in-range finite sample must be valid');
+AssertEquals_BOOL(TRUE, fbSanitizer.bValueTrusted, 'An accepted sample must be trusted');
+AssertEquals_LREAL(12.5, fbSanitizer.fValue, 0.0, 'An accepted sample must be published unchanged');
+AssertEquals_UDINT(0, fbSanitizer.nRejectedSamples, 'An accepted sample must not be counted as rejected');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestHoldsLastTrustedValue" Id="{33ac7146-8183-422f-bad0-b0c4381e5ed5}">
+      <Declaration><![CDATA[METHOD TestHoldsLastTrustedValue
+VAR
+    // Block under test
+    fbSanitizer: FB_LREALSanitizer;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestHoldsLastTrustedValue');
+
+// Establish a trusted value, then feed samples outside the span in both directions
+fbSanitizer(fRawValue:=50.0, fMinValue:=-100.0, fMaxValue:=100.0);
+fbSanitizer(fRawValue:=150.0, fMinValue:=-100.0, fMaxValue:=100.0);
+AssertEquals_BOOL(FALSE, fbSanitizer.bValid, 'A sample above the span must be invalid');
+AssertEquals_BOOL(TRUE, fbSanitizer.bValueTrusted, 'The held value must stay trusted');
+AssertEquals_LREAL(50.0, fbSanitizer.fValue, 0.0, 'The last trusted value must be held');
+AssertEquals_UDINT(1, fbSanitizer.nRejectedSamples, 'The rejected sample must be counted');
+
+fbSanitizer(fRawValue:=-150.0, fMinValue:=-100.0, fMaxValue:=100.0);
+AssertEquals_BOOL(FALSE, fbSanitizer.bValid, 'A sample below the span must be invalid');
+AssertEquals_LREAL(50.0, fbSanitizer.fValue, 0.0, 'The last trusted value must still be held');
+AssertEquals_UDINT(2, fbSanitizer.nRejectedSamples, 'Both rejected samples must be counted');
+
+// The span edges themselves are accepted
+fbSanitizer(fRawValue:=100.0, fMinValue:=-100.0, fMaxValue:=100.0);
+AssertEquals_BOOL(TRUE, fbSanitizer.bValid, 'A sample on the upper span edge must be valid');
+AssertEquals_LREAL(100.0, fbSanitizer.fValue, 0.0, 'A sample on the upper span edge must be published');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestRejectsMisconfiguredRange" Id="{1743dd96-06a8-4c42-bb2b-b834a31c280f}">
+      <Declaration><![CDATA[METHOD TestRejectsMisconfiguredRange
+VAR
+    // Block under test
+    fbSanitizer: FB_LREALSanitizer;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestRejectsMisconfiguredRange');
+
+// An inverted span makes every sample unacceptable
+fbSanitizer(fRawValue:=0.0, fMinValue:=100.0, fMaxValue:=-100.0);
+AssertEquals_BOOL(FALSE, fbSanitizer.bValid, 'An inverted span must reject every sample');
+AssertEquals_BOOL(FALSE, fbSanitizer.bValueTrusted, 'An inverted span must not trust any value');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestDisableRejects" Id="{e1291180-f4bb-46fe-a551-727a3de0d373}">
+      <Declaration><![CDATA[METHOD TestDisableRejects
+VAR
+    // Block under test
+    fbSanitizer: FB_LREALSanitizer;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestDisableRejects');
+
+// Trust a value, then disable the block: the sample is invalid but the hold remains
+fbSanitizer(fRawValue:=1.0, fMinValue:=-100.0, fMaxValue:=100.0);
+fbSanitizer(fRawValue:=1.0, fMinValue:=-100.0, fMaxValue:=100.0, bEnable:=FALSE);
+AssertEquals_BOOL(FALSE, fbSanitizer.bValid, 'A disabled sanitizer must report the sample invalid');
+AssertEquals_BOOL(TRUE, fbSanitizer.bValueTrusted, 'Disabling must keep the last trusted value');
+AssertEquals_LREAL(1.0, fbSanitizer.fValue, 0.0, 'Disabling must hold the last trusted value');
+AssertEquals_UDINT(0, fbSanitizer.nRejectedSamples, 'A disabled sanitizer must not count rejections');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestResetClears" Id="{4d702024-8c6a-4838-8994-9747695dda58}">
+      <Declaration><![CDATA[METHOD TestResetClears
+VAR
+    // Block under test
+    fbSanitizer: FB_LREALSanitizer;
+END_VAR]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST('TestResetClears');
+
+// Trust one value and reject one, then reset
+fbSanitizer(fRawValue:=5.0, fMinValue:=-100.0, fMaxValue:=100.0);
+fbSanitizer(fRawValue:=1000.0, fMinValue:=-100.0, fMaxValue:=100.0);
+fbSanitizer(bReset:=TRUE);
+AssertEquals_BOOL(FALSE, fbSanitizer.bValid, 'A reset must clear the sample validity');
+AssertEquals_BOOL(FALSE, fbSanitizer.bValueTrusted, 'A reset must clear the trusted value');
+AssertEquals_LREAL(0.0, fbSanitizer.fValue, 0.0, 'A reset must clear the held value');
+AssertEquals_UDINT(0, fbSanitizer.nRejectedSamples, 'A reset must clear the rejection count');
+
+TEST_FINISHED();]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>

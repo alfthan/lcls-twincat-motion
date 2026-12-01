@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_LREALSanitizer" Id="{c19b85cd-3aa9-4258-8e38-df3fe5b80832}" SpecialFunc="None">
+    <Declaration><![CDATA[FUNCTION_BLOCK FB_LREALSanitizer
+(*
+    Sanitizes one raw external LREAL value before motion, device or interlock logic
+    consumes it.
+
+    Raw values that arrive over a fieldbus PDO, from the NC (e.g. Axis.NcToPlc.ActPos)
+    or from an EPICS link can be non-finite (NaN/Inf) or outside the physical span of
+    the device. This block rejects those samples, holds the last trusted value while
+    the raw value is invalid and exposes the validity of the sample and of the held
+    value alongside it, so callers never act on corrupt data and can observe the
+    health of the signal.
+
+    Usage:
+
+        fbActPosSanitizer(fRawValue := Axis.NcToPlc.ActPos,
+                          fMinValue := -1.0E6,
+                          fMaxValue := 1.0E6);
+
+        IF fbActPosSanitizer.bValueTrusted THEN
+            // Consume fbActPosSanitizer.fValue, never the raw value
+        END_IF
+
+    The default span (-1.0E12 .. 1.0E12) only rejects non-finite and absurd values.
+    Callers must pass the real machine / device span in fMinValue and fMaxValue.
+
+    History:
+        2026-12-01  Created so axis positions are routed through one sanitizer
+                    instead of being used raw (audit finding #371).
+*)
+VAR_INPUT
+    // Raw value straight from the fieldbus / NC / EPICS link, may be NaN/Inf
+    fRawValue : LREAL;
+    // Lowest raw value accepted as finite and physically meaningful
+    fMinValue : LREAL := -1.0E12;
+    // Highest raw value accepted as finite and physically meaningful
+    fMaxValue : LREAL := 1.0E12;
+    // FALSE rejects every sample and invalidates the outputs (keeps the last trusted value)
+    bEnable : BOOL := TRUE;
+    // TRUE clears the last trusted value, both validity flags and the rejection count
+    bReset : BOOL;
+END_VAR
+VAR_OUTPUT
+    // Sanitized value: fRawValue when the sample is accepted, otherwise the last trusted value
+    fValue : LREAL;
+    // TRUE while fRawValue is finite and inside [fMinValue, fMaxValue]
+    bValid : BOOL;
+    // TRUE once a sample has been accepted, i.e. fValue is a trusted (possibly held) value
+    bValueTrusted : BOOL;
+    // Number of samples rejected since the last reset
+    nRejectedSamples : UDINT;
+END_VAR
+VAR
+    // Most recent sample that passed the finite/range test
+    fLastTrustedValue : LREAL;
+END_VAR]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[IF bReset THEN
+    // Forget everything: no trusted value is known after a reset
+    fLastTrustedValue := 0.0;
+    fValue := 0.0;
+    bValid := FALSE;
+    bValueTrusted := FALSE;
+    nRejectedSamples := 0;
+    RETURN;
+END_IF
+
+// A sample is accepted only when the configured span is self-consistent and the raw
+// value is inside it. NaN fails both comparisons and +-Inf fails one of them, so this
+// single range test rejects every non-finite value as well as out-of-span data.
+IF bEnable AND (fMinValue <= fMaxValue) AND
+        (fRawValue >= fMinValue) AND (fRawValue <= fMaxValue) THEN
+    bValid := TRUE;
+    bValueTrusted := TRUE;
+    fLastTrustedValue := fRawValue;
+ELSE
+    bValid := FALSE;
+    IF bEnable THEN
+        nRejectedSamples := nRejectedSamples + 1;
+    END_IF
+END_IF
+
+// Hold the last trusted value while invalid; never publish the rejected sample
+fValue := fLastTrustedValue;]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

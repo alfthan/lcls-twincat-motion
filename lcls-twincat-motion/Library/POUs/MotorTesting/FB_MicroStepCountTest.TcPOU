@@ -2,24 +2,65 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MicroStepCountTest" Id="{b953130d-6adb-468e-991b-b389a0e4364b}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MicroStepCountTest
+(*
+    Microstep counting test for a servo axis.
+
+    Steps the axis by fStepSize and counts how many microsteps of fMicroStep the
+    feedback position actually moved for, using a rolling average of the axis
+    position to reject single-sample noise.
+
+    The raw NC position (Axis.NcToPlc.ActPos) is routed through FB_LREALSanitizer
+    before it reaches the averaging buffer, so NaN/Inf/out-of-span samples are
+    rejected and never reach the average. The validity of the sanitized position
+    is exposed on fActPos / bActPosValid / bActPosTrusted.
+
+    History:
+        2026-12-01  Route Axis.NcToPlc.ActPos through FB_LREALSanitizer and expose
+                    its validity (audit finding #371).
+*)
 VAR_INPUT
+    // TRUE starts the step sequence; dropping it stops the sequence and re-arms the run
     bExecute: BOOL;
+    // Distance of one commanded step, in axis engineering units
     fStepSize: LREAL;
+    // Number of steps to perform
     nSteps: UINT;
+    // Expected size of one microstep, in axis engineering units
     fMicroStep: LREAL;
+    // Velocity of the step moves, in axis engineering units per second
     fVelocity: LREAL;
+    // Time to wait after a move completes before the position is sampled
     tSettleTime: TIME;
+    // Lowest accepted raw NC position; samples below it are rejected
+    fActPosMin: LREAL := -1.0E12;
+    // Highest accepted raw NC position; samples above it are rejected
+    fActPosMax: LREAL := 1.0E12;
 END_VAR
 VAR_IN_OUT
+    // Axis under test
     Axis: AXIS_REF;
 END_VAR
 VAR_OUTPUT
+    // Steps counted so far
     nStepsCounted: UINT;
+    // Steps implied by the travelled distance
     nTheorySteps: UINT;
+    // Counted steps as a percentage of nTheorySteps
     fPercent: LREAL;
+    // Estimated microstep size from the counted steps
     fEstMicroSize: LREAL;
+    // Sanitized NC position used for the averaging buffer
+    fActPos: LREAL;
+    // TRUE while the current ActPos sample is finite and inside the configured span
+    bActPosValid: BOOL;
+    // TRUE once a valid ActPos sample has been seen; fActPos is trusted when TRUE
+    bActPosTrusted: BOOL;
+    // Number of ActPos samples rejected since the last reset
+    nActPosRejected: UDINT;
 END_VAR
 VAR
+    // Sanitizer for the raw NC position
+    fbActPosSanitizer: FB_LREALSanitizer;
     fbMoveRel: MC_MoveRelative;
     fbSettleTimer: TON;
     bDoMove: BOOL;
@@ -37,7 +78,18 @@ VAR
     fStepSum: LREAL;
 END_VAR]]></Declaration>
     <Implementation>
-      <ST><![CDATA[// Motion FB
+      <ST><![CDATA[// Sanitize the raw NC position before it is used anywhere. Rejected samples are
+// held at the last trusted value and reported through the validity outputs.
+fbActPosSanitizer(fRawValue:=Axis.NcToPlc.ActPos,
+    fMinValue:=fActPosMin,
+    fMaxValue:=fActPosMax,
+    bEnable:=TRUE);
+fActPos := fbActPosSanitizer.fValue;
+bActPosValid := fbActPosSanitizer.bValid;
+bActPosTrusted := fbActPosSanitizer.bValueTrusted;
+nActPosRejected := fbActPosSanitizer.nRejectedSamples;
+
+// Motion FB
 fbMoveRel(Axis:=Axis,
     Execute:=bDoMove,
     Distance:=fStepSize,
@@ -50,14 +102,17 @@ fbSettleTimer(IN:=fbMoveRel.Done,
 // Re-enable the move for next cycle
 bDoMove := bExecute AND nStepCounter < nSteps;
 
-// Calculate rolling average
-arrPosBuffer[nArrIndex] := Axis.NcToPlc.ActPos;
+// Calculate rolling average of the sanitized position. A rejected sample is held at
+// the last trusted value, so NaN/Inf never enters the buffer.
+IF bActPosTrusted THEN
+    arrPosBuffer[nArrIndex] := fActPos;
+    nArrIndex := (nArrIndex + 1) MOD 100;
+END_IF
 fAvgPos := 0;
 FOR nLoopIndex := 0 TO 99 DO
     fAvgPos := fAvgPos + arrPosBuffer[nLoopIndex];
 END_FOR;
 fAvgPos := fAvgPos / 100;
-nArrIndex := (nArrIndex + 1) MOD 100;
 
 // Initialize starting variables
 IF NOT bExecute THEN
@@ -65,8 +120,8 @@ IF NOT bExecute THEN
     fPrevPos := fAvgPos;
 END_IF
 
-// Check results
-IF fbSettleTimer.Q THEN
+// Check results, but only while a trusted position reading is available
+IF fbSettleTimer.Q AND bActPosTrusted THEN
     fStepChange := fAvgPos - fPrevPos;
     // Invert fStepChange if we were doing negative steps
     IF fStepSize < 0 THEN
