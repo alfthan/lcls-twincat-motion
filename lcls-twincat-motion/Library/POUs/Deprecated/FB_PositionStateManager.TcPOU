@@ -7,6 +7,12 @@ FUNCTION_BLOCK FB_PositionStateManager
     Handles EPICS moves between multiple states for a single axis
     Should be wrapped inside a block with enums for states,
     see FB_EpicsInOut for an example.
+
+    The raw state index interface is also exposed to EPICS as the PVs
+    STATE:SET (command), STATE:GOAL and STATE:GET (readbacks), so this block
+    can be commanded and read back when it is used directly. These use the
+    STATE: prefix so that a wrapping block (e.g. FB_EpicsInOut) can keep its own
+    enum-typed SET/GET PVs without a PV name collision.
 *)
 VAR_IN_OUT
     // Motor to move
@@ -21,6 +27,12 @@ VAR_IN_OUT
     arrStates: ARRAY[1..15] OF ST_PositionState;
 
     // Corresponding arrStates index to move to, or 0 if no move selected
+    // EPICS writes a nonzero value here to request a move; the block clears it back to 0.
+    {attribute 'pytmc' := '
+        pv: STATE:SET
+        io: io
+        field: DESC Requested state index, 0 for no move
+    '}
     setState: INT;
 END_VAR
 VAR_INPUT
@@ -74,8 +86,18 @@ VAR_OUTPUT
     bDone: BOOL;
 
     // The current position we are trying to reach, or 0
+    {attribute 'pytmc' := '
+        pv: STATE:GOAL
+        io: i
+        field: DESC State index the block is moving to, 0 if idle
+    '}
     goalState: INT;
     // The readback position
+    {attribute 'pytmc' := '
+        pv: STATE:GET
+        io: i
+        field: DESC State index the axis is currently at, 0 if between states
+    '}
     getState: INT;
 END_VAR
 VAR
