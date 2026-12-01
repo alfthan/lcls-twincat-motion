@@ -1,28 +1,48 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_ReadChanParameters" Id="{08ee74cb-7e7d-468d-8ff5-637be4dc44de}" SpecialFunc="None">
-    <Declaration><![CDATA[// Two-queue serialized SDO reader for MCS2 channel parameters.
-// Two independent state machines, both serializing onto the same slave but
-// gated against each other so only one SDO request is outstanding at a time.
+    <Declaration><![CDATA[// Serialized SDO reader for MCS2 channel parameters.
+// Three independent state machines (eFast, eEvt, eSlow), all serializing onto
+// the same slave but gated against each other so only one SDO request is
+// outstanding at a time.
 //
-//   FAST queue: ChannelState only. Polled continuously at nReadTime. This is
-//     the latency-sensitive path that interlocks depend on.
+//   EVENT queue: one-shot read of the drive error code (0x603F). Armed on the
+//     rising edge of stMotionStage.bError OR
+//     stDS402Drive.stDriveStatus.InternalLimitActive; that same edge also sets
+//     bFastReadNow. When the mailbox goes idle this queue is examined first,
+//     so it wins over the other two -- it never preempts a read already in
+//     flight. The drive refreshes 0x603F when it reports a limit, so this read
+//     explains limit stops the NC cannot.
 //
-//   SLOW queue: the remaining 21 parameters (positioner type, calibration
-//     options, sensor power mode, referencing options, reference type, safe
-//     direction, motor load, channel type, max closed-loop frequency,
-//     logical scale offset, logical scale inversion, channel temperature,
-//     movement type, base unit, base resolution, distance code inverted,
-//     positioner control options, actuator mode, motor load protection
-//     threshold, diagnostic closed-loop frequency max and avg). Polled once
-//     at boot,
-//     then every nSlowReadTime (default 10 s). One read at a time. A failed
-//     read logs / latches and the queue advances to the next entry.
+//   FAST queue: ChannelState only. Polled at stMCS2ChanParameter.nReadTime
+//     (T#5S default), plus out of cadence right after a fault or limit event
+//     via bFastReadNow. This is the latency-sensitive path that interlocks
+//     depend on.
 //
-// Both queues yield to each other: the fast queue will not start a new
-// ChannelState read while the slow queue has one in flight, and vice versa.
-// Because ChannelState reads are short (sub-100 ms) and the slow refresh
-// cadence is ~10 s, ChannelState almost always wins the bus.
+//   SLOW queue: the remaining 23 parameters (NUM_SLOW), in index order: max
+//     closed-loop frequency, positioner type, calibration options, sensor
+//     power mode, referencing options, reference type, safe direction, motor
+//     load, channel type, logical scale offset, logical scale inversion,
+//     channel temperature, movement type, base unit, base resolution,
+//     distance code inverted, positioner control options, actuator mode,
+//     motor load protection threshold, diagnostic closed-loop frequency max
+//     and avg, and finally the 0x20xx soft-limit min (subindex 1) and max
+//     (subindex 2), which land in the hidden nSoftLimMin / nSoftLimMax members
+//     that FB_MotionStageMCS2 uses to infer which limit blocked a move. One
+//     read at a time, each bounded by the tSlowReadTimeout watchdog (T#2S
+//     default); a failed or timed-out read counts a failure and the queue
+//     advances to the next entry. The sweep runs once when the axis
+//     parameters are initialised, and tonSlowCadence restarts it
+//     tSlowReadInterval (T#30S default) after the sweep completes. A slow
+//     entry is therefore refreshed at most once per (sweep duration +
+//     tSlowReadInterval): about 30 s when the reads complete promptly, and up
+//     to NUM_SLOW * tSlowReadTimeout + tSlowReadInterval (~76 s) when every
+//     read degrades and hits the per-read watchdog.
+//
+// All three queues yield to each other: a queue only starts a new read while
+// no other read is in flight, and a read already running is allowed to finish.
+// Because ChannelState reads are short relative to the slow cadence,
+// ChannelState wins the bus whenever both are ready.
 
 FUNCTION_BLOCK FB_ReadChanParameters
 VAR_INPUT
@@ -762,9 +782,13 @@ END_CASE
       </Implementation>
     </Method>
     <Method Name="SlowQueueStep" Id="{0a000001-0000-0000-0000-000000000002}">
-      <Declaration><![CDATA[// Slow queue: sweep through 21 entries once at boot, then refresh every
-// tSlowReadInterval. One entry at a time. A failed read latches a counter
-// and advances -- it does not stall the sweep or affect the fast queue.
+      <Declaration><![CDATA[// Slow queue: sweep the NUM_SLOW (23) entries -- the 21 non-ChannelState
+// channel parameters plus the 0x20xx soft-limit min/max -- once when the axis
+// parameters are initialised, then again tSlowReadInterval (T#30S default)
+// after each sweep completes. One entry at a time, each bounded by the
+// tSlowReadTimeout watchdog (T#2S default); a failed or timed-out read counts
+// a failure and the queue advances -- it does not stall the sweep or affect
+// the fast queue.
 METHOD PRIVATE SlowQueueStep
 ]]></Declaration>
       <Implementation>
