@@ -1,14 +1,97 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <DUT Name="ST_MotionPneumaticActuator" Id="{ee78164b-027c-4a52-afc0-269c58a42ceb}">
-    <Declaration><![CDATA[{attribute 'qualified_only'}
+    <Declaration><![CDATA[(*
+    ST_MotionPneumaticActuator - EPICS interface contract of a pneumatic actuator.
+
+    PURPOSE
+        Declares every value an EPICS client or integrator can read or write on
+        a pneumatic actuator driven by FB_MotionPneumaticActuator: the two
+        limit-switch readbacks (i_bInLimitSwitch, i_bOutLimitSwitch), the two
+        digital-output commands (q_bRetract, q_bInsert), the per-direction
+        permits (bInsertOK, bRetractOK) and the interlock-permit summary
+        (bILK_OK), the EPICS motion commands (bInsert_SW, bRetract_SW), the
+        error reset (bReset), the command returns (bBusy, bDone, bError,
+        nErrorId, sErrorMessage) and the position summary (eState). It is the
+        type of that block's single output, stPneumaticActuator, so the pytmc
+        pragmas below are the authority for the PVs an integrator sees.
+
+    USAGE
+        FB_MotionPneumaticActuator owns an instance and is the only code that
+        writes these members: its ACT_IO action copies the limit switches in
+        (i_xInsertedLS -> i_bInLimitSwitch, i_xRetractedLS -> i_bOutLimitSwitch)
+        and the permits in (ibInsertOK -> bInsertOK, ibRetractOK -> bRetractOK),
+        the body derives eState from the two limit switches once per scan,
+        computes bBusy/bDone from the command bits and eState, and drives the
+        digital outputs out (q_bInsert -> q_xInsert_DO, q_bRetract ->
+        q_xRetract_DO). EPICS writes the io:io members (CMD:IN, CMD:OUT,
+        bReset); every other member is io:i and therefore read-only to the IOC.
+        The pragmas carry a relative PV name only - the declaring instance
+        supplies the prefix, as usual for pytmc.
+
+    OBJECTIVES
+        - State what each member means, including which members the block
+          genuinely drives and which it only exposes, so an exposed promise (a
+          permit, an error code) is not mistaken for an enforced one.
+        - Record the direction convention the names alone do not convey: "in"
+          is the inserted limit switch and "out" the retracted one, hence
+          eState RETRACTED comes from i_bOutLimitSwitch TRUE and INSERTED from
+          i_bInLimitSwitch TRUE.
+        - Keep the pytmc attribute blocks the authority for PV name, io
+          direction and DESC text; the comment beside each member records the
+          behaviour the block gives that member, including the places where
+          the pragma text and that behaviour disagree (see NOTE).
+        - Units: none. Every member is BOOL except nErrorId (UDINT, unitless
+          code) and sErrorMessage (STRING).
+
+    NOTE - pragma text against block behaviour, recorded and not changed
+        - bILK_OK is published as PLC:bInterlockOK with DESC "True if the
+          actuator has permission to move in either direction", but nothing
+          assigns it, so it reads FALSE for the life of the instance. The
+          permits that are enforced are bInsertOK and bRetractOK.
+        - The DESC strings of those two permits are swapped relative to their
+          members (bInsertOK carries "permission to be retracted"). The
+          enforced direction is bInsertOK -> q_bInsert and bRetractOK ->
+          q_bRetract, as commented on each member.
+        - q_bRetract and q_bInsert carry ZNAM TRUE / ONAM FALSE, the reverse
+          ordering of the limit-switch members, while their DESC still reads
+          "TRUE if ... digital output is active". The IOC therefore labels a
+          raw 0 as TRUE: take the bit value, not the state label.
+        - nErrorId is published as PLC:nErrorId but no code writes it, so the
+          PV stays 0 even while bError is TRUE; the timeout is reported
+          through sErrorMessage and the logger instead.
+        Correcting any of these changes EPICS-visible text or behaviour and
+        belongs in its own change, so this header only records them.
+
+    HISTORY
+        2020-03-24 / ghalym
+            Type created as DUT_MotionPneumaticActuator together with
+            FB_MotionPneumaticActuator (ba94006, DEV: Implemented MPA).
+        2023-01-26 / nwaters
+            Fixed the "inset" typo in the insert digital-output PV name
+            (b910bad, BUG: inset -> insert).
+        2023-03-15 / Zachary Lentz
+            Renamed to ST_ by the naming-standard migration; the old name lives
+            on as the obsolete alias DUT_MotionPneumaticActuator (2d9b519).
+        2023-07-27 / Zachary Lentz
+            eState retyped to E_PnuematicActuatorPositionState (6ccdad7).
+        2026-12-01 / Scirix Agent
+            Added this header and one comment per member; no declaration,
+            attribute or pytmc pragma changed (audit finding
+            f9c0ad75-b171-414e-8dab-70b0eac9dca4, task #846).
+*)
+{attribute 'qualified_only'}
 {attribute 'strict'}
 TYPE ST_MotionPneumaticActuator :
-    // Defines the EPICS interface to actuating a pneumatic stage
+    // EPICS interface of a pneumatic actuator - detail in the header above.
 STRUCT
      (* Hardware *)
     //Readbacks
     //Limit Switch
+    // Inserted limit switch readback, copied from i_xInsertedLS by ACT_IO.
+    // TRUE = the actuator is at the inserted end. With i_bOutLimitSwitch FALSE
+    // it makes eState INSERTED; with both TRUE eState is INVALID. Read-only to
+    // EPICS (io: i).
     {attribute 'pytmc' := '
      pv: PLC:bInLimitSwitch
      io: i
@@ -17,6 +100,10 @@ STRUCT
      field: DESC TRUE if IN limit is reached
     '}
     i_bInLimitSwitch    :    BOOL;
+    // Retracted ("out") limit switch readback, copied from i_xRetractedLS by
+    // ACT_IO. TRUE = the actuator is at the retracted end. With
+    // i_bInLimitSwitch FALSE it makes eState RETRACTED. Read-only to EPICS
+    // (io: i).
     {attribute 'pytmc' := '
      pv: PLC:bOutLimitSwitch
      io: i
@@ -27,6 +114,13 @@ STRUCT
     i_bOutLimitSwitch    :    BOOL;
     //Controls
     //Digital outputs
+    // Retract digital output command, forwarded to q_xRetract_DO by ACT_IO, so
+    // TRUE = the retract output is energised. Computed each scan as
+    // bRetractOK AND bRetract_SW AND NOT bInsert_SW. When ibSingleCntrl and
+    // ibCntrlHold are both FALSE it self-clears once i_bOutLimitSwitch has been
+    // TRUE for tLimitSwitchLatchDuration (T#1S); otherwise it stays latched with
+    // the command. Read-only to EPICS (io: i); the ZNAM/ONAM pair is inverted,
+    // see the header NOTE.
     {attribute 'pytmc' := '
     pv: bRetractDigitalOutput;
     io: i;
@@ -35,6 +129,13 @@ STRUCT
     field: DESC TRUE if Retract digital output is active
     '}
     q_bRetract    :    BOOL;
+    // Insert digital output command, forwarded to q_xInsert_DO by ACT_IO, so
+    // TRUE = the insert output is energised. Computed each scan as
+    // bInsertOK AND bInsert_SW AND NOT bRetract_SW. When ibSingleCntrl and
+    // ibCntrlHold are both FALSE it self-clears once i_bInLimitSwitch has been
+    // TRUE for tLimitSwitchLatchDuration (T#1S); otherwise it stays latched with
+    // the command. Read-only to EPICS (io: i); the ZNAM/ONAM pair is inverted,
+    // see the header NOTE.
     {attribute 'pytmc' := '
     pv: bInsertDigitalOutput;
     io: i;
@@ -46,6 +147,10 @@ STRUCT
 
 
     //Logic and supervisory
+    // Interlock-permit summary published as :bInterlockOK. Nothing assigns
+    // this member, so it reads FALSE for the whole run while the actuator moves
+    // on bInsertOK/bRetractOK alone - see the header NOTE. Do not wire it as an
+    // enforced permit. Read-only to EPICS (io: i).
     {attribute 'pytmc' := '
     pv: bInterlockOK;
     io: i;
@@ -54,6 +159,10 @@ STRUCT
     field: DESC True if the actuator has permission to move in either direction
     '}
     bILK_OK: BOOL;
+    // Insert permit, copied from ibInsertOK by ACT_IO. One of the two permits
+    // that actually gate motion: q_bInsert is TRUE only while this is TRUE.
+    // Read-only to EPICS (io: i); its DESC string reads "permission to be
+    // retracted" - see the header NOTE.
     {attribute 'pytmc' := '
     pv: bInsertEnable;
     io: i;
@@ -62,6 +171,9 @@ STRUCT
     field: DESC True if the actuator had permission to be retracted
     '}
     bInsertOK    :    BOOL;
+    // Retract permit, copied from ibRetractOK by ACT_IO. q_bRetract is TRUE
+    // only while this is TRUE. Read-only to EPICS (io: i); its DESC string
+    // reads "permission to be inserted" - see the header NOTE.
     {attribute 'pytmc' := '
     pv: bRetractEnable;
     io: i;
@@ -73,12 +185,22 @@ STRUCT
 
     (* Commands *)
     // Used from Epics to comand the actuator to  move
+    // Insert command (PV CMD:IN), writable from EPICS and set internally to
+    // request an insert move. Cleared on the first scan, when bRetract_SW is
+    // also TRUE, and when q_bRetract is TRUE. Reaching q_bInsert additionally
+    // needs bInsertOK and NOT bRetract_SW; the request is not latched beyond
+    // that.
     {attribute 'pytmc' := '
     pv: CMD:IN;
     io: io;
     field: DESC Used by EPICS and internally to request Insert motion
     '}
     bInsert_SW        :    BOOL;
+    // Retract command (PV CMD:OUT), writable from EPICS and set internally to
+    // request a retract move. Cleared on the first scan, when bInsert_SW is
+    // also TRUE, and when q_bInsert is TRUE. Reaching q_bRetract additionally
+    // needs bRetractOK and NOT bInsert_SW; the request is not latched beyond
+    // that.
     {attribute 'pytmc' := '
     pv: CMD:OUT;
     io: io;
@@ -88,6 +210,10 @@ STRUCT
 
     (*Returns*)
      // TRUE if in the middle of a command
+    // Command status, recomputed every scan: TRUE while a command is pending
+    // and the actuator has not reached the matching end - bRetract_SW with
+    // eState not RETRACTED, or bInsert_SW with eState not INSERTED. Read-only to
+    // EPICS (io: i).
     {attribute 'pytmc' := '
      pv: bBusy
      io: i
@@ -97,6 +223,10 @@ STRUCT
     '}
     bBusy: BOOL;
     // TRUE if we've done a command and it has finished
+    // Command status, recomputed every scan: TRUE while a command is pending
+    // and the matching end has been reached - bRetract_SW with eState RETRACTED,
+    // or bInsert_SW with eState INSERTED. It follows the command bit instead of
+    // pulsing once, so read it together with bBusy. Read-only to EPICS (io: i).
     {attribute 'pytmc' := '
      pv: bDone
      io: i
@@ -105,6 +235,10 @@ STRUCT
       field: DESC TRUE if command finished successfully
     '}
     bDone: BOOL;
+    // Error reset request, writable from EPICS. The block applies it only as
+    // "bError R= bReset": it clears bError for that scan, but bError is set
+    // again on every scan the timeout condition still holds, and nErrorId and
+    // sErrorMessage are left untouched.
      {attribute 'pytmc' := '
         pv: bReset
         io: io
@@ -114,6 +248,10 @@ STRUCT
     '}
     bReset: BOOL;
     // TRUE if we're in an error state
+    // TRUE while the block is in an error state. Set when an insert or retract
+    // command has not reached its limit switch within tTimeOutDuration (T#10S
+    // default), measured on q_bInsert/q_bRetract; cleared by bReset. Read-only
+    // to EPICS (io: i).
     {attribute 'pytmc' := '
      pv: PLC:bError
      io: i
@@ -124,6 +262,9 @@ STRUCT
     bError: BOOL;
 
      // Error code if nonzero
+    // Numeric error code, unitless. No code writes this member, so its PV stays
+    // 0 even while bError is TRUE - the timeout is reported through
+    // sErrorMessage and the logger instead. Read-only to EPICS (io: i).
     {attribute 'pytmc' := '
      pv: PLC:nErrorId
      io: i
@@ -131,12 +272,24 @@ STRUCT
     '}
     nErrorId: UDINT;
     // Message to identify the error state
+    // Human-readable error text, no unit. The block writes "Actuator insert
+    // timeout" or "Actuator retract timeout" when a move times out and never
+    // clears it, so a non-empty message with bError FALSE is the last error
+    // seen. Read-only to EPICS (io: i).
     {attribute 'pytmc' := '
      pv: PLC:sErrorMessage
      io: i
      field: DESC Message to identify the error state
     '}
     sErrorMessage: STRING;
+    // Position summary, derived every scan from the two limit switches:
+    //   RETRACTED - i_bOutLimitSwitch TRUE and i_bInLimitSwitch FALSE
+    //   INSERTED  - i_bInLimitSwitch TRUE and i_bOutLimitSwitch FALSE
+    //   MOVING    - neither limit switch TRUE
+    //   INVALID   - both limit switches TRUE, or the first scan before ACT_IO
+    //               has run (the member initialises to INVALID)
+    // Published as the mbbi PV nPositionState with those four state strings.
+    // Read-only to EPICS (io: i). Units: none (enumeration).
     {attribute 'pytmc' := '
     pv: nPositionState ;
     type: mbbi ;
