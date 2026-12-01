@@ -2,7 +2,9 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_WriteHomeParameters" Id="{e85d8b4a-38f0-4a4c-8985-f84fb315cac2}" SpecialFunc="None">
     <Declaration><![CDATA[// The SDO writes can be done sequentially at boot or on demand during normal use.
-// Set bForceSequentialSDOs TRUE (debug) to enforce sequential behavior at any time.
+// The debug request bForceSequentialSDOs re-runs one sequential sweep. It is
+// qualified, one-shot and self-clearing (see FB_MCS2ForceSweepRequest), so a
+// forgotten request cannot keep the block in sequential mode.
 FUNCTION_BLOCK FB_WriteHomeParameters
 VAR_INPUT
     bEnable : BOOL;
@@ -18,7 +20,12 @@ VAR_OUTPUT
 END_VAR
 VAR
     nHomingStep : (IDLE := 0, VELO_FAST := 1, VELO_SLOW := 2, ACC := 3, OFFSET := 4, REF_OPT := 5, DONE := 10, ERROR := -1) := IDLE;
+    // Debug request for one extra sequential sweep. It is honoured only
+    // after its qualification time and dropped automatically
+    // (see FB_MCS2ForceSweepRequest).
     bForceSequentialSDOs : BOOL := FALSE;
+    // Qualifies, one-shots and self-clears bForceSequentialSDOs.
+    fbForceSweep : FB_MCS2ForceSweepRequest;
     {attribute 'hide'}
     fbSetHomeOffs               : FB_EcCoESdoWrite;
     {attribute 'hide'}
@@ -69,7 +76,19 @@ IF bEnable THEN
         PT := T#4S
     );
 
-    IF NOT tonStartUp.Q AND nHomingStep <> IDLE AND NOT bForceSequentialSDOs THEN
+    // Debug force: qualified, one-shot and self-clearing. Its bActive flag
+    // replaces the raw request below, so the request can never latch the
+    // block in sequential mode.
+    fbForceSweep(
+        bRequest  := bForceSequentialSDOs,
+        bPermit   := bEnable AND nHomingStep <> ERROR,
+        bFinished := (nHomingStep = DONE) OR (nHomingStep = ERROR)
+    );
+    IF fbForceSweep.bTrigger THEN
+        nHomingStep := IDLE;
+    END_IF
+
+    IF NOT tonStartUp.Q AND nHomingStep <> IDLE AND NOT fbForceSweep.bActive THEN
         nHomingStep := IDLE;
     END_IF
 
@@ -88,7 +107,7 @@ IF bEnable THEN
     ftHomeOffsSetDone       (CLK := fbSetHomeOffs.bBusy);
     ftReferencingOptSetDone (CLK := fbReferencingOptWrite.bBusy);
 
-    IF tonStartUp.Q OR bForceSequentialSDOs THEN
+    IF tonStartUp.Q OR fbForceSweep.bActive THEN
         CASE nHomingStep OF
             IDLE:
                 bHomingParamsSet               := FALSE;

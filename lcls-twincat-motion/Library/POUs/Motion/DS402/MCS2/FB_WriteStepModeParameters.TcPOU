@@ -1,7 +1,9 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_WriteStepModeParameters" Id="{309453e5-6198-4e60-a7a5-fef2f5a9da17}" SpecialFunc="None">
-    <Declaration><![CDATA[// Sequential SDOs at startup or when forced; parallel writes otherwise (mirrors Homing Params block).
+    <Declaration><![CDATA[// Sequential SDOs at startup or on a qualified debug force; parallel writes
+// otherwise (mirrors Homing Params block). The force is one-shot and
+// self-clearing (see FB_MCS2ForceSweepRequest).
 FUNCTION_BLOCK FB_WriteStepModeParameters
 VAR_INPUT
     bEnable : BOOL;
@@ -57,7 +59,12 @@ VAR
     ftStepUpdateDone    : F_TRIG;
     tonStartUp : TON;
     nJogParamStep : (IDLE := 0, STEPS := 1, AMP := 2, FREQ := 3, DONE := 10, ERROR := -1) := IDLE;
+    // Debug request for one extra sequential sweep. It is honoured only
+    // after its qualification time and dropped automatically
+    // (see FB_MCS2ForceSweepRequest).
     bForceSequentialSDOs : BOOL := FALSE;
+    // Qualifies, one-shots and self-clears bForceSequentialSDOs.
+    fbForceSweep : FB_MCS2ForceSweepRequest;
     bErrorAcknowledge: BOOL;
 END_VAR
 ]]></Declaration>
@@ -74,8 +81,20 @@ IF bEnable THEN
         PT := T#5S
     );
 
+    // Debug force: qualified, one-shot and self-clearing. Its bActive flag
+    // replaces the raw request below, so the request can never latch the
+    // block in sequential mode.
+    fbForceSweep(
+        bRequest  := bForceSequentialSDOs,
+        bPermit   := bEnable AND nJogParamStep <> ERROR,
+        bFinished := (nJogParamStep = DONE) OR (nJogParamStep = ERROR)
+    );
+    IF fbForceSweep.bTrigger THEN
+        nJogParamStep := IDLE;
+    END_IF
+
     // Reset sequence if startup timer hasn't fired and not forcing sequential SDOs
-    IF NOT tonStartUp.Q AND nJogParamStep <> IDLE AND NOT bForceSequentialSDOs THEN
+    IF NOT tonStartUp.Q AND nJogParamStep <> IDLE AND NOT fbForceSweep.bActive THEN
         nJogParamStep := IDLE;
     END_IF
 
@@ -92,7 +111,7 @@ IF bEnable THEN
     ftStepAmpUpdateDone (CLK := fbSetStepAmp.bBusy);
     ftStepFreqUpdateDone(CLK := fbSetStepFreq.bBusy);
 
-    IF tonStartUp.Q OR bForceSequentialSDOs THEN
+    IF tonStartUp.Q OR fbForceSweep.bActive THEN
         CASE nJogParamStep OF
             IDLE:
                 bStepModeParamsSet      := FALSE;

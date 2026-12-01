@@ -292,6 +292,9 @@
     <Compile Include="POUs\Motion\DS402\MCS2\FB_MCS2DriveManager.TcPOU">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="POUs\Motion\DS402\MCS2\FB_MCS2ForceSweepRequest.TcPOU">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="POUs\Motion\DS402\MCS2\FB_MCS2Home.TcPOU">
       <SubType>Code</SubType>
     </Compile>

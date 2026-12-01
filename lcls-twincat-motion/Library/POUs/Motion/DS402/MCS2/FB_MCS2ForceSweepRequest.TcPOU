@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_MCS2ForceSweepRequest" Id="{7b3f9c11-4a2d-4e6b-9c58-1d5a2f3e6b40}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    FB_MCS2ForceSweepRequest
+
+    Purpose
+        Turn the MCS2 debug "force the sequential SDO sweep" flag into a
+        qualified, one-shot and self-clearing request.
+
+    Usage
+        Wire the debug flag into bRequest, the writer's own permission into
+        bPermit (it is enabled and is not latched in a fault) and the end of
+        the sweep into bFinished. Start one sweep on the bTrigger pulse and,
+        if the caller latches a forced mode, drop it when bActive falls again.
+
+        The request is honoured only after it has been continuously TRUE with
+        permission for tQualify. It is then consumed: holding bRequest TRUE
+        cannot start a second sweep, the request has to be released and raised
+        again. A forced sweep always ends - when the caller reports bFinished
+        or automatically after tMaxForce - so a forgotten debug flag can never
+        keep forcing sweeps or starve the normal parallel parameter writes.
+
+    Objectives
+        - No debug override is honoured before its qualification time.
+        - No debug override stays active indefinitely.
+        - No debug override bypasses the caller's enable or a latched fault.
+
+    History
+        Author: scirix agent, 2026-12-01: created to fix audit finding 1325.
+        bForceSequentialSDOs was a plain BOOL with no qualification timer and
+        no automatic self-clear, so a forgotten force kept restarting the
+        sequential sweep and blocked the on-demand parameter writes.
+*)
+FUNCTION_BLOCK FB_MCS2ForceSweepRequest
+VAR_INPUT
+    // Debug request as written by the caller, a debug PV or the debugger.
+    bRequest : BOOL;
+    // Permission: the request is qualified only while this is TRUE. Keep it
+    // FALSE while the caller is disabled or latched in a fault, so a debug
+    // force can never bypass those conditions.
+    bPermit : BOOL;
+    // TRUE when the forced sweep this request started has finished (done or
+    // failed). The force then clears itself.
+    bFinished : BOOL;
+    // How long bRequest must be held continuously before it is honoured.
+    tQualify : TIME := T#2S;
+    // Hard limit on how long one honoured request may stay active. On expiry
+    // the force clears itself, so a forgotten debug request cannot stay on.
+    tMaxForce : TIME := T#60S;
+END_VAR
+VAR_OUTPUT
+    // One-scan pulse: start exactly one forced sweep.
+    bTrigger : BOOL;
+    // TRUE from the moment the request is honoured until the forced sweep
+    // finishes or tMaxForce expires.
+    bActive : BOOL;
+    // TRUE from the moment the force cleared itself (finished or expired)
+    // until bRequest is released.
+    bCleared : BOOL;
+END_VAR
+VAR
+    // Qualifies bRequest: Q only after the request has been held tQualify.
+    tonQualify : TON;
+    // Bounds one honoured request: Q after tMaxForce of forced operation.
+    tonForce : TON;
+    // One-shot latch: set when the request is honoured, cleared only when
+    // bRequest drops, so a stuck TRUE can never start a second sweep.
+    bConsumed : BOOL;
+    // TRUE in the scan the force started: the end test is skipped that scan.
+    bJustStarted : BOOL;
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[// Releasing the request re-arms the one-shot and forgets the last clear.
+IF NOT bRequest THEN
+    bConsumed := FALSE;
+    bCleared  := FALSE;
+END_IF
+
+// Qualification: bRequest must survive tQualify with permission, and it must
+// not have been consumed already.
+tonQualify(IN := bRequest AND bPermit AND NOT bConsumed, PT := tQualify);
+
+bTrigger     := FALSE;
+bJustStarted := FALSE;
+
+IF tonQualify.Q AND NOT bConsumed AND NOT bActive THEN
+    // Honour the request exactly once.
+    bConsumed    := TRUE;
+    bActive      := TRUE;
+    bTrigger     := TRUE;
+    bJustStarted := TRUE;
+END_IF
+
+// Bound the honoured request: it ends when the caller reports bFinished or
+// when tMaxForce expires, whichever comes first. The scan that starts the
+// force is skipped, because bFinished still describes the previous sweep.
+tonForce(IN := bActive, PT := tMaxForce);
+IF bActive AND NOT bJustStarted AND (bFinished OR tonForce.Q) THEN
+    bActive  := FALSE;
+    bCleared := TRUE;
+END_IF
+]]></ST>
+    </Implementation>
+  </POU>
+</TcPlcObject>

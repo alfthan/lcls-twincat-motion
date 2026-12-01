@@ -2,7 +2,9 @@
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_WriteCalibrationParameters" Id="{6f8141b3-3a18-4ecd-8d0f-d7b01f6561a0}" SpecialFunc="None">
     <Declaration><![CDATA[// Calibration Param SDO Hybrid Logic (startup-sequential, then on-demand)
-// Sequential trigger (bCalibParamStep statemachine) is used at startup or force, otherwise parallel/on-demand.
+// Sequential trigger (bCalibParamStep statemachine) is used at startup or on a
+// debug force, otherwise parallel/on-demand. The debug force is qualified,
+// one-shot and self-clearing (see FB_MCS2ForceSweepRequest).
 
 FUNCTION_BLOCK FB_WriteCalibrationParameters
 VAR_INPUT
@@ -38,7 +40,12 @@ VAR
     nRecentChannelType          : UDINT;
     tonStartUp : TON;
     nCalibParamStep : (IDLE := 0, CALIBOPTS := 1, DONE := 10, ERROR := -1) := IDLE;
+    // Debug request for one extra sequential sweep. It is honoured only
+    // after its qualification time and dropped automatically
+    // (see FB_MCS2ForceSweepRequest).
     bForceSequentialSDOs : BOOL := FALSE;
+    // Qualifies, one-shots and self-clears bForceSequentialSDOs.
+    fbForceSweep : FB_MCS2ForceSweepRequest;
     bErrorAcknowledge: BOOL;
 END_VAR
 
@@ -56,8 +63,20 @@ IF bEnable THEN
         PT := T#6S
     );
 
+    // Debug force: qualified, one-shot and self-clearing. Its bActive flag
+    // replaces the raw request below, so the request can never latch the
+    // block in sequential mode.
+    fbForceSweep(
+        bRequest  := bForceSequentialSDOs,
+        bPermit   := bEnable AND nCalibParamStep <> ERROR,
+        bFinished := (nCalibParamStep = DONE) OR (nCalibParamStep = ERROR)
+    );
+    IF fbForceSweep.bTrigger THEN
+        nCalibParamStep := IDLE;
+    END_IF
+
     // Reset sequence if startup timer hasn't fired and not forcing sequential SDOs
-    IF NOT tonStartUp.Q AND nCalibParamStep <> IDLE AND NOT bForceSequentialSDOs THEN
+    IF NOT tonStartUp.Q AND nCalibParamStep <> IDLE AND NOT fbForceSweep.bActive THEN
         nCalibParamStep := IDLE;
     END_IF
 
@@ -70,7 +89,7 @@ IF bEnable THEN
 
     ftCalibrationOptSetDone(CLK := fbCalibrationOptWrite.bBusy);
 
-    IF tonStartUp.Q OR bForceSequentialSDOs THEN
+    IF tonStartUp.Q OR fbForceSweep.bActive THEN
         CASE nCalibParamStep OF
             IDLE:
                 bCalibrationsParamsSet         := FALSE;

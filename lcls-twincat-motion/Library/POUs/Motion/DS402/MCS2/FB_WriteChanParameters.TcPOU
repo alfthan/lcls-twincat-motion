@@ -16,7 +16,11 @@ FUNCTION_BLOCK FB_WriteChanParameters
 VAR_INPUT
     bEnable             : BOOL;
     bErrorAcknowledge   : BOOL;
-    // Debug: force the full sequential sweep to re-run.
+    // Debug: request one re-run of the full sequential sweep. The request is
+    // honoured only after it has been held for the qualification time of
+    // FB_MCS2ForceSweepRequest, it starts exactly one sweep, and it is dropped
+    // automatically when that sweep finishes or when its maximum time expires,
+    // so a forgotten debug flag cannot keep re-running the sweep.
     bForceSequentialSDOs : BOOL := FALSE;
 END_VAR
 
@@ -161,6 +165,8 @@ VAR
 
     // Boot-time one-shot sequential FSM
 
+    // Qualifies, one-shots and self-clears the debug bForceSequentialSDOs request.
+    fbForceSweep : FB_MCS2ForceSweepRequest;
     // tonInitialDelay only gates the *first* sweep after enable.
     tonInitialDelay : TON;
     bSweepArmed     : BOOL;
@@ -236,8 +242,15 @@ IF eBootStep = ERR AND bErrorAcknowledge THEN
     bSweepActive           := TRUE;
 END_IF
 
-// Force a re-sweep on demand.
-IF bForceSequentialSDOs THEN
+// Debug force: qualified, one-shot and self-clearing. A plain held flag must
+// never restart the sweep every scan, which would stop it from ever finishing
+// and starve the on-demand parameter writes below.
+fbForceSweep(
+    bRequest  := bForceSequentialSDOs,
+    bPermit   := bEnable AND eBootStep <> ERR,
+    bFinished := bBootSweepDone AND NOT bSweepActive
+);
+IF fbForceSweep.bTrigger THEN
     bBootSweepDone := FALSE;
     bSweepActive   := TRUE;
     eBootStep      := IDLE;
