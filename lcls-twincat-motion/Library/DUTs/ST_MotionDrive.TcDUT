@@ -2,7 +2,14 @@
 <TcPlcObject Version="1.1.0.1">
   <DUT Name="ST_MotionDrive" Id="{f4cf3312-62a3-4683-ad20-6d4fcdde1d39}">
     <Declaration><![CDATA[TYPE ST_MotionDrive :
-    // Defines the EPICS interface to moving a motor in TwinCAT
+    // Drive-side state of a single NC motor axis in TwinCAT: hardware links,
+    // EPS enable summaries, settings, commands and status used by the motion
+    // function blocks.
+    // The operator-facing EPICS surface (move commands, error state and axis
+    // status) lives in ST_MotionEpicsInterface. The members below that the IOC
+    // reads carry their pytmc pragma here, while members mirrored in
+    // ST_MotionEpicsInterface keep it there so that no PV name is declared
+    // twice when both structs sit in the same function block.
 STRUCT
     (* Hardware *)
 
@@ -27,20 +34,62 @@ STRUCT
     (* Psuedo-hardware *)
 
     // Forward enable EPS summary
+    {attribute 'pytmc' := '
+        pv: PLC:bAllForwardEnable
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the forward enable summary permits motion
+    '}
     bAllForwardEnable: BOOL:=FALSE;
     // Backward enable EPS summary
+    {attribute 'pytmc' := '
+        pv: PLC:bAllBackwardEnable
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the backward enable summary permits motion
+    '}
     bAllBackwardEnable: BOOL:=FALSE;
     // Enable EPS summary encapsulating emergency stop button and any additional motion preventive hardware
+    {attribute 'pytmc' := '
+        pv: PLC:bAllEnable
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the emergency stop and motion preventive hardware permit motion
+    '}
     bAllEnable: BOOL:=FALSE;
     // Forward virtual gantry limit switch
+    {attribute 'pytmc' := '
+        pv: PLC:bGantryForwardEnable
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the forward virtual gantry limit permits motion
+    '}
     bGantryForwardEnable: BOOL:=FALSE;
     // Backward virtual gantry limit switch
+    {attribute 'pytmc' := '
+        pv: PLC:bGantryBackwardEnable
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the backward virtual gantry limit permits motion
+    '}
     bGantryBackwardEnable: BOOL:=FALSE;
 
     (* Settings *)
     // Name to use for log messages, fast faults, etc.
     sName: STRING;
     // If TRUE, we want to enable the motor independently of PMPS or other safety systems.
+    {attribute 'pytmc' := '
+        pv: PLC:bPowerSelf
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if this axis enables itself independently of PMPS
+    '}
     bPowerSelf: BOOL:=FALSE;
     // Determines when we automatically enable the motor
     nEnableMode: E_StageEnableMode:=E_StageEnableMode.DURING_MOTION;
@@ -49,6 +98,13 @@ STRUCT
     // Determines our encoder homing strategy
     nHomingMode: E_EpicsHomeCmd:=E_EpicsHomeCmd.NONE;
     // Set true to activate gantry EPS
+    {attribute 'pytmc' := '
+        pv: PLC:bGantryAxis
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if this axis takes part in the gantry EPS checks
+    '}
     bGantryAxis: BOOL:=FALSE;
 
     // Set to gantry difference tolerance
@@ -67,6 +123,13 @@ STRUCT
 
     (* Returns *)
     // TRUE if done enabling
+    {attribute 'pytmc' := '
+        pv: PLC:bEnableDone
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the enable request has finished
+    '}
     bEnableDone: BOOL;
     // TRUE if in the middle of a command
     bBusy: BOOL;
@@ -75,8 +138,20 @@ STRUCT
     // TRUE if the motor has been homed, or does not need to be homed
     bHomed: BOOL;
     // TRUE if we have safety permission to move
+    {attribute 'pytmc' := '
+        pv: PLC:bSafetyReady
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if we have safety permission to move
+    '}
     bSafetyReady: BOOL;
     // Internal hook for custom error messages
+    {attribute 'pytmc' := '
+        pv: PLC:sCustomErrorMessage
+        io: i
+        field: DESC Message describing the last custom error
+    '}
     sCustomErrorMessage: STRING;
 
     // True if we've updated stAxisParameters at least once
