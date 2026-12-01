@@ -1,28 +1,124 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MCS2Calibrate" Id="{4b86a6e1-43f7-489f-9e64-44b7835fe9ac}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Calibrate
+    <Declaration><![CDATA[(*
+    Purpose: run one MCS2 (SmarAct) sensor calibration on this axis channel and
+    report it through the bCalibrateMoveBusy/Done/Aborted flags.
+
+    Usage: instantiate once per channel and call it every cycle from the
+    channel's operating-mode dispatcher - FB_MotionStageMCS2 calls it from its
+    E_MCS2OpMode.CALIBRATE branch with stDS402Drive and stMotionStage wired to
+    the channel structs. Everything around the move is the caller's job: the
+    drive must already be in DS402 CALIBRATE mode and operational, the
+    calibration parameters written, and NC position-lag monitoring disabled
+    while the routine runs. bExecute is edge triggered - one rising edge starts
+    one run, and dropping bExecute does not abort it (see Halt/Reset).
+
+    Calibration is the drive's own routine: the MCS2 runs the stage through a
+    calibration move shaped by its Calibration Options (CAL_OPT, SDO 0x2004 -
+    move direction, distance-code-inversion detection, advanced sensor
+    correction, limited travel range) and reports Calibration Attained
+    (stDriveStatus.Bit12_OpModeSpecific) once the sensor calibration is
+    re-established. Success is that bit together with Target Reached
+    (stDriveStatus.TargetReached) after the settling time. The routine always
+    runs, and is never skipped when bit 12 is already set: a Safe-Direction
+    change invalidates the stored calibration without clearing bit 12.
+
+    Status outputs, and when they latch:
+    - bCalibrateMoveBusy    level. TRUE from the execute edge until the run
+                            completes, aborts or faults.
+    - bCalibrateMoveDone    latched. Set when calibration is attained, cleared
+                            on the next execute edge.
+    - bCalibrateMoveAborted latched. Set when Halt()/Reset() interrupts a run;
+                            this block never clears it again, so it is an
+                            event, not a state - the channel edge-detects it.
+    Nothing here needs to be acknowledged.
+
+    Objectives:
+    - Keep the calibration off the NC's CSP stream: the MCS2 runs it as a
+      drive-side, open-loop move in its own operating mode.
+    - Fail the same way a motion fault does: a drive-reported calibration error
+      latches stMotionStage.bError so the channel reports it.
+    - Expose the same Busy/Done/Aborted contract as FB_MCS2Home and
+      FB_MCS2StepMode so the channel dispatcher handles all three moves alike.
+
+    Author: Yann Stephen Mandza <ysmandza@slac.stanford.edu>
+    History: 2025-10-28  Yann Stephen Mandza  created, split out of
+                                              FB_MotionStageMCS2 in the
+                                              DS402/MCS2 functional split
+             2026-03-04  ysmandza             added the stDS402Drive /
+                                              stMotionStage validity guard
+             2026-05-26  ysmandza             renamed the command input from
+                                              bEnable to bExecute
+             2026-09-01  ysmandza             dropped the "already calibrated"
+                                              bit 12 skip so a Safe-Direction
+                                              change can re-calibrate
+             2026-12-01  Scirix Agent         added this header and the
+                                              declaration comments, no logic
+                                              changed (audit finding #1315,
+                                              task #838)
+*)
+FUNCTION_BLOCK FB_MCS2Calibrate
 VAR_INPUT
+    // Command input, rising-edge triggered: one rising edge starts one
+    // calibration run. The level is irrelevant afterwards - dropping it does
+    // not abort a run (call Halt() for that).
     bExecute : BOOL;
 END_VAR
 VAR_IN_OUT
+    // Drive PDO image for this channel. Written here: nDriveControl.3
+    // (DS402 controlword bit 3, Enable Operation, re-asserted so the drive
+    // stays enabled for the move) and nDriveControl.4 (bit 4, the
+    // op-mode-specific start bit that launches and stops the calibration).
+    // Read here: stDriveStatus.TargetReached (bit 10), Bit12_OpModeSpecific
+    // (Calibration Attained) and Bit13_OpModeSpecific (calibration error).
+    // A plain CiA 402 bitfield - no units.
     stDS402Drive         : ST_DS402Drive;
+    // Channel stage struct, shared with the rest of the channel. Read here:
+    // bError (an NC or drive fault is already latched, which fails the run)
+    // and bDone (the caller's acknowledgement, which lets the block leave
+    // DONE). Written here: bError := TRUE on a drive-reported calibration
+    // error, so the channel fault path reports it like a motion fault.
+    // No units.
     stMotionStage        : ST_MotionStage;
 END_VAR
 
 VAR_OUTPUT
+    // TRUE while a run is in progress: set on the bExecute rising edge and
+    // cleared when the run completes, aborts or faults. The channel ORs it
+    // into stMotionStage.bBusy.
     bCalibrateMoveBusy        : BOOL;
+    // Calibration attained: latched TRUE once the drive reports Target Reached
+    // and bit 12 after the settling time; cleared on the next execute edge.
+    // The channel edge-detects it to set stMotionStage.bDone and to send the
+    // drive back to closed loop.
     bCalibrateMoveDone        : BOOL;
+    // Run interrupted by Halt()/Reset(). Latched TRUE and never cleared by
+    // this block, not even on re-execute - see Halt.
     bCalibrateMoveAborted     : BOOL;
 END_VAR
 VAR
+    // Current step of the calibration sequence (E_MoveState): IDLING ->
+    // INIT -> IN_PROGRESS -> REACHED -> DONE, with INTERRUPTED (abort) and
+    // ERROR (fault) as the two early exits. Starts in IDLING.
     eStepState	: E_MoveState := E_MoveState.IDLING;
+    // One-shot abort request raised by Reset(); consumed by the next
+    // execution of the body and cleared at the end of that cycle. Only
+    // honoured in IN_PROGRESS, where it acts exactly like bHalt.
     {attribute 'hide'}
     bReset :  BOOL;
+    // One-shot abort request raised by Halt(); consumed by the next execution
+    // of the body and cleared at the end of that cycle. Only honoured in
+    // IN_PROGRESS.
     {attribute 'hide'}
     bHalt : BOOL;
+    // Debounce before a completion is accepted: started in INIT with an 80 ms
+    // preset, so a stale Target Reached / bit 12 from the previous run cannot
+    // report done. IN is never cleared by this block, so after the first run
+    // Q stays TRUE and later runs complete without the wait.
     {attribute 'hide'}
     tonSettlingTime     : TON;
+    // Edge detector on bExecute - one calibration run per rising edge.
     {attribute 'hide'}
     rtCalibrateMove: R_TRIG;
 END_VAR
@@ -41,7 +137,9 @@ CASE eStepState OF
         IF rtCalibrateMove.Q THEN
             bCalibrateMoveBusy := TRUE;
             bCalibrateMoveDone := FALSE;
-            // Set bits 0-3 for calibration enable
+            // Keep the drive enabled for the move: assert controlword bit 3
+            // (Enable Operation). Bit 4, the mode-specific start bit, follows
+            // in INIT.
             stDS402Drive.nDriveControl.3 := TRUE;
             eStepState := E_MoveState.INIT;
         END_IF
@@ -100,6 +198,31 @@ bReset := FALSE;]]></ST>
     </Implementation>
     <Method Name="Halt" Id="{054cef2f-a2aa-4334-b8f8-3db255f14cab}">
       <Declaration><![CDATA[METHOD Halt : BOOL
+(*
+    Purpose: ask a running calibration to stop.
+
+    Usage: call it whenever the channel has to abort the move, typically from
+    the user-stop path. The request is a one-shot: the next execution of the
+    block body picks it up and clears it at the end of that cycle, so it never
+    outlives one cycle.
+
+    Effect: honoured only in the IN_PROGRESS step. There the drive's start bit
+    is dropped (nDriveControl.4 := FALSE), bCalibrateMoveBusy is cleared and
+    bCalibrateMoveAborted latches TRUE; the sequence then returns to IDLING and
+    waits for the next execute edge. In every other step - and when no run is
+    active - the request is simply discarded. Note that the only caller,
+    FB_MotionStageMCS2, currently stops a calibration by dropping the drive's
+    halt bit (nDriveControl.8) and does not call this method.
+
+    Return value: never assigned, so the method always returns FALSE. Callers
+    must not branch on it - observe the abort through bCalibrateMoveAborted.
+
+    Author: Yann Stephen Mandza <ysmandza@slac.stanford.edu>
+    History: 2025-10-28  Yann Stephen Mandza  created with the block
+             2026-12-01  Scirix Agent         documented the effect and the
+                                              unassigned return value
+                                              (audit finding #1315, task #838)
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
@@ -109,6 +232,31 @@ END_VAR
     </Method>
     <Method Name="Reset" Id="{9e18e8d8-fd2f-4f8f-8fc9-d6ef7ef731d6}">
       <Declaration><![CDATA[METHOD Reset : BOOL
+(*
+    Purpose: cancel a running calibration and drop the block back to its idle
+    step.
+
+    Usage: call it from the channel's reset path. Like Halt it is a one-shot
+    request: the next execution of the block body picks it up and clears it at
+    the end of that cycle.
+
+    Effect: the state machine tests "bHalt OR bReset", so in the IN_PROGRESS
+    step this behaves exactly like Halt - start bit dropped, busy cleared and
+    bCalibrateMoveAborted latched TRUE, then back to IDLING for the next
+    execute edge. In any other step it does nothing. It does not acknowledge a
+    fault: stMotionStage.bError is cleared by the channel's own reset path, not
+    here. The only caller, FB_MotionStageMCS2, resets fbStepMode and fbhome but
+    does not call this method.
+
+    Return value: never assigned, so the method always returns FALSE. Callers
+    must not branch on it - observe the abort through bCalibrateMoveAborted.
+
+    Author: Yann Stephen Mandza <ysmandza@slac.stanford.edu>
+    History: 2025-10-28  Yann Stephen Mandza  created with the block
+             2026-12-01  Scirix Agent         documented the effect and the
+                                              unassigned return value
+                                              (audit finding #1315, task #838)
+*)
 VAR_INPUT
 END_VAR
 ]]></Declaration>
