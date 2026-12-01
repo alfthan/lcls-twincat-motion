@@ -54,20 +54,22 @@ STRUCT
     field: DESC True if the actuator has permission to move in either direction
     '}
     bILK_OK: BOOL;
+    // TRUE if the actuator is permitted to insert: gates bInsert_SW in FB_MotionPneumaticActuator
     {attribute 'pytmc' := '
     pv: bInsertEnable;
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
-    field: DESC True if the actuator had permission to be retracted
+    field: DESC TRUE if the actuator has permission to insert
     '}
     bInsertOK    :    BOOL;
+    // TRUE if the actuator is permitted to retract: gates bRetract_SW in FB_MotionPneumaticActuator
     {attribute 'pytmc' := '
     pv: bRetractEnable;
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
-    field: DESC True if the actuator had permission to be inserted
+    field: DESC TRUE if the actuator has permission to retract
     '}
     bRetractOK    :    BOOL;
 

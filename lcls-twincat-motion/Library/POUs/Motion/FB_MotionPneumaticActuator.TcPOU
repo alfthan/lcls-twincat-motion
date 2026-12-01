@@ -175,6 +175,8 @@ q_xInsert_DO:=stPneumaticActuator.q_bInsert;
 q_xRetract_DO:=stPneumaticActuator.q_bRetract;
 
 (*EPICS*)
+// Publish the per-direction interlock permissions without inverting them:
+// bInsertOK permits an insert (gates q_bInsert), bRetractOK permits a retract (gates q_bRetract).
 stPneumaticActuator.bRetractOK := ibRetractOK;
 stPneumaticActuator.bInsertOK := ibInsertOK;]]></ST>
       </Implementation>
