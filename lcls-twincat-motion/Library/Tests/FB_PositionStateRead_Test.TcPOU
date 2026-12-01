@@ -10,7 +10,7 @@ VAR
     stMotionStage: ST_MotionStage;
     fbMotionStage: FB_MotionStage;
     astPositionState: ARRAY[1..GeneralConstants.MAX_STATES] OF ST_PositionState;
-    afbInternal: ARRAY[1..3] OF FB_PositionStateInternal;
+    afbInternal: ARRAY[1..GeneralConstants.MAX_STATES] OF FB_PositionStateInternal;
     stDummyPos: ST_PositionState;
     fbTestMove: FB_TestHelperSetAndMove;
     fbRead: FB_PositionStateRead;
@@ -50,7 +50,7 @@ astPositionState[4].bValid := FALSE;
 astPositionState[4].bUseRawCounts := FALSE;
 
 bStatesReady := TRUE;
-FOR nIter := 1 TO 4 DO
+FOR nIter := 1 TO GeneralConstants.MAX_STATES DO
     afbInternal[nIter](
         stMotionStage:=stMotionStage,
         stPositionState:=astPositionState[nIter],
