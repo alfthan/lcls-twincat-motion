@@ -3,11 +3,64 @@
   <POU Name="FB_StatePTPMove" Id="{425806ee-2b8b-43fd-93f1-34dff217483a}" SpecialFunc="None">
     <Declaration><![CDATA[{attribute 'obsolete' := 'Use FB_PositionStateMove instead'}
 FUNCTION_BLOCK FB_StatePTPMove
-// Do not use, this is deprecated
+(*
+    WARNING: DEPRECATED - do not instantiate in new code. Use FB_PositionStateMove
+    or the FB_PositionState* family instead; this block stays only so existing
+    programs keep compiling.
+
+    Purpose:
+        Legacy single-state point-to-point move helper for one motion stage. On
+        request it commands stMotionStage to the position held in stPositionState,
+        then reports whether the axis has arrived at that state and forwards the
+        stage error state and message to the caller.
+
+    Usage:
+        1. Wire the VAR_IN_OUT stMotionStage to the ST_MotionStage of the axis.
+        2. Wire stPositionState to the ST_PositionState describing the target
+           position (setpoint, speed, accel/decel and arrival tolerance).
+        3. Wire bMoveOk to the move permit for that state (normally
+           stPositionState.bMoveOk). No move is issued while it is FALSE.
+        4. Pulse bExecute TRUE for each move. The move starts only on the rising
+           edge, only while bMoveOk is TRUE and only while the axis is neither
+           busy nor in error: the target position, velocity, acceleration and
+           deceleration are copied into stMotionStage and a MOVE_ABSOLUTE
+           command is issued.
+        5. Observe bAtState (within tolerance), bBusy (move in progress), bDone
+           (move finished or idle) and bError / sError (stage fault).
+        Dropping bExecute drops the stage execute and so ends the command.
+
+    Objectives:
+        - Move the axis to stPositionState.fPosition at stPositionState.fVelocity.
+        - Never issue a move without the bMoveOk permit, nor onto a busy or
+          faulted axis.
+        - Report "at state" when the actual position lies strictly inside
+          fPosition +/- fDelta.
+        - Mirror the underlying stage error state and error message for the
+          caller instead of inventing a second fault mechanism.
+
+    Units:
+        All setpoints and readbacks are in the engineering units of the NC axis,
+        i.e. after the axis scaling configured for that axis - never raw encoder
+        counts. For a linear stage that is position in mm, velocity in mm/s and
+        acceleration / deceleration in mm/s^2; for a rotary axis position is in
+        degrees, velocity in degrees/s, acceleration in degrees/s^2. The arrival
+        window fDelta carries the same unit as fPosition, and fActPosition is
+        read back scaled the same way, so the comparison against fPosition is
+        unit-safe.
+
+    History:
+        2020-02-13  Zachary Lentz  Restored under POUs/Deprecated and kept compiling.
+        2023-05-26  Zachary Lentz  Marked obsolete: 'Use FB_PositionStateMove instead'.
+        2026-12-01  Scirix Agent   Added this header block and the per-declaration
+                                   comments; documentation only, no behaviour
+                                   change (audit finding #835, convention
+                                   conv_321640e095c0).
+*)
 VAR_INPUT
     {attribute 'pytmc' := '
         pv:
     '}
+    // Target state: setpoint position, speed, accel/decel and arrival tolerance to move to
     stPositionState: ST_PositionState;
 
     {attribute 'pytmc' := '
@@ -16,11 +69,14 @@ VAR_INPUT
         field: ZNAM False
         field: ONAM True
     '}
+    // Rising edge TRUE requests one move to stPositionState; drop it to end the move
     bExecute: BOOL;
 
+    // Move permit: the move is issued only while TRUE (wire to stPositionState.bMoveOk)
     bMoveOk: BOOL;
 END_VAR
 VAR_IN_OUT
+    // Axis/stage to command; move setpoints and live status/error are exchanged here
     stMotionStage: ST_MotionStage;
 END_VAR
 VAR_OUTPUT
@@ -30,6 +86,7 @@ VAR_OUTPUT
         field: ZNAM False
         field: ONAM True
     '}
+    // TRUE while the actual position is within +/- stPositionState.fDelta of the target
     bAtState: BOOL;
 
     {attribute 'pytmc' := '
@@ -38,6 +95,7 @@ VAR_OUTPUT
         field: ZNAM False
         field: ONAM True
     '}
+    // TRUE when a commanded move has finished, or when no move is active
     bDone: BOOL;
 
     {attribute 'pytmc' := '
@@ -46,6 +104,7 @@ VAR_OUTPUT
         field: ZNAM False
         field: ONAM True
     '}
+    // TRUE while a commanded move is in progress
     bBusy: BOOL;
 
     {attribute 'pytmc' := '
@@ -54,19 +113,26 @@ VAR_OUTPUT
         field: ZNAM False
         field: ONAM True
     '}
+    // TRUE while the underlying stage reports an error (latched by the stage, not here)
     bError: BOOL;
 
     {attribute 'pytmc' := '
         pv: ERRMSG
         io: input
     '}
+    // Stage error message text, only meaningful while bError is TRUE
     sError: STRING;
 END_VAR
 VAR
+    // Rising-edge detector on bExecute: starts a new move
     bExecTrig: R_TRIG;
+    // Falling-edge detector on bExecute: ends the current move
     bExecEnd: F_TRIG;
+    // Actual axis position read back from stMotionStage [mm, axis engineering units]
     fActPosition: LREAL;
+    // Lower arrival bound: stPositionState.fPosition - stPositionState.fDelta [mm]
     fLowPos: LREAL;
+    // Upper arrival bound: stPositionState.fPosition + stPositionState.fDelta [mm]
     fHighPos: LREAL;
 END_VAR
 ]]></Declaration>
