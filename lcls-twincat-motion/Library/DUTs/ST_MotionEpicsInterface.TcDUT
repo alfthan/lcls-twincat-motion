@@ -3,6 +3,11 @@
   <DUT Name="ST_MotionEpicsInterface" Id="{03442ce0-cb27-4154-ab92-4394850cd300}">
     <Declaration><![CDATA[TYPE ST_MotionEpicsInterface :
     // Defines the EPICS interface to moving a motor in TwinCAT
+    // Each command and status member below is exposed to EPICS by its own
+    // pytmc pragma, so the IOC sees <instance prefix>:PLC:<member name>
+    // (for an instance named M1: PLC:M1:PLC:bExecute). The bookkeeping
+    // members sName, nGantryTol, nEncRef and nMotionAxisID are used only
+    // inside the PLC and deliberately carry no pv.
 STRUCT
  // Name to use for log messages, fast faults, etc.
     sName: STRING;
@@ -13,6 +18,13 @@ STRUCT
 
     (* Commands *)
     // Used internally to request enables
+    {attribute 'pytmc' := '
+        pv: PLC:bEnable
+        io: io
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC Used internally to request enables
+    '}
     bEnable: BOOL;
 
     // Used internally to reset errors and other state
@@ -25,20 +37,57 @@ STRUCT
     '}
     bReset: BOOL;
     // Used internally and by the IOC to start or stop a move
+    {attribute 'pytmc' := '
+        pv: PLC:bExecute
+        io: io
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC Used internally and by the IOC to start or stop a move
+    '}
     bExecute: BOOL;
 
     (* Command Args *)
     // Used internally and by the IOC to pick what kind of move to do
+    {attribute 'pytmc' := '
+        pv: PLC:nCommand
+        io: io
+        field: DESC Used internally and by the IOC to pick what kind of move to do
+    '}
     nCommand: INT;
     // Used internally and by the IOC to pass additional data to some commands
+    {attribute 'pytmc' := '
+        pv: PLC:nCmdData
+        io: io
+        field: DESC Used internally and by the IOC to pass additional data to some commands
+    '}
     nCmdData: INT;
     // Used internally and by the IOC to pick a destination for the move
+    {attribute 'pytmc' := '
+        pv: PLC:fPosition
+        io: io
+        field: DESC Used internally and by the IOC to pick a destination for the move
+    '}
     fPosition: LREAL;
     // Used internally and by the IOC to pick a move velocity
+    {attribute 'pytmc' := '
+        pv: PLC:fVelocity
+        io: io
+        field: DESC Used internally and by the IOC to pick a move velocity
+    '}
     fVelocity: LREAL;
     // Used internally and by the IOC to pick a move acceleration
+    {attribute 'pytmc' := '
+        pv: PLC:fAcceleration
+        io: io
+        field: DESC Used internally and by the IOC to pick a move acceleration
+    '}
     fAcceleration: LREAL;
     // Used internally and by the IOC to pick a move deceleration
+    {attribute 'pytmc' := '
+        pv: PLC:fDeceleration
+        io: io
+        field: DESC Used internally and by the IOC to pick a move deceleration
+    '}
     fDeceleration: LREAL;
     // Used internally and by the IOC to pick a home position
     {attribute 'pytmc' := '
@@ -53,10 +102,31 @@ STRUCT
     nMotionAxisID: UDINT:=0;
     (* Returns *)
     // TRUE if in the middle of a command
+    {attribute 'pytmc' := '
+        pv: PLC:bBusy
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if in the middle of a command
+    '}
     bBusy: BOOL;
     // TRUE if we've done a command and it has finished
+    {attribute 'pytmc' := '
+        pv: PLC:bDone
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if a command has been done and has finished
+    '}
     bDone: BOOL;
     // TRUE if the motor has been homed, or does not need to be homed
+    {attribute 'pytmc' := '
+        pv: PLC:bHomed
+        io: i
+        field: ZNAM FALSE
+        field: ONAM TRUE
+        field: DESC TRUE if the motor has been homed, or does not need to be homed
+    '}
     bHomed: BOOL;
 
     // TRUE if we're in an error state
