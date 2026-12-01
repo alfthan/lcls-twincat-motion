@@ -4,6 +4,46 @@
     <Declaration><![CDATA[FUNCTION_BLOCK FB_PositionState2D_InOut
 (*
     An example and usable drop-in instance for a 2D state device with just an IN and an OUT state.
+
+    PURPOSE
+        Map the two states IN and OUT of the two motors of a 2D device onto the
+        generic FB_PositionState2D, and hold the external interlock permit that
+        decides whether a requested state may be commanded at all.
+
+    USAGE
+        Wire the permit input to the single-purpose site interlock function of
+        the device, so that the site decides what satisfies the interlocks and
+        this block stays reusable:
+
+            fbXY(i_xExtILK_OK := F_XY_ILK(...),
+                 stMotionStage1 := stXY1,
+                 stMotionStage2 := stXY2,
+                 stIn1 := stXY1_IN, stOut1 := stXY1_OUT,
+                 stIn2 := stXY2_IN, stOut2 := stXY2_OUT,
+                 eStateSet := eStateSetXY,
+                 eStateGet => eStateGetXY);
+
+        An instance whose permit input is not wired never moves, because the
+        permit defaults to FALSE.
+
+    OBJECTIVES
+        - Externalise the interlock: this block embeds no site-specific
+          interlock condition, it only holds a permit input.
+        - Fail safe: the permit defaults to FALSE and gates the enable handed to
+          FB_PositionState2D, so with no permit no move is executed on either
+          stage, whatever eStateSet asks for.
+        - One permit covers the whole device: FB_PositionState2D enables both of
+          its stages with one flag, so F_<Device>_ILK has to evaluate every
+          interlock of every stage of the device.
+        - Keep the previously hard-wired enable out of the library: the old
+          code enabled motion on both stages for every caller.
+
+    HISTORY
+        2026-12-01 / Scirix Agent
+            Created for audit finding #1344 (task #808): add the default-FALSE
+            interlock-permit input i_xExtILK_OK and gate the inner enable with
+            it instead of hard-wiring the enable TRUE. The 2D example carried the
+            same defect as the 1D example that the finding names.
 *)
 VAR_IN_OUT
     // Include stages that can be passed into the FB
@@ -23,6 +63,10 @@ VAR_INPUT
       io: io
     '}
     eStateSet: E_EpicsInOut;
+    // External interlock permit. Wire this to the single-purpose site interlock function F_<Device>_ILK, which returns TRUE only while every condition that must hold before this device may move is satisfied.
+    // Defaults to FALSE, so a device whose permit is not wired can never be commanded to move.
+    // Deliberately not exposed to EPICS: the permit has to come from the PLC interlock logic.
+    i_xExtILK_OK: BOOL := FALSE;
 END_VAR
 VAR_OUTPUT
     // Define an ENUM for EPICS to use to report the new value.
@@ -63,7 +107,9 @@ astPositionState1[E_EpicsInOut.IN] := stIn1;
 astPositionState2[E_EpicsInOut.OUT] := stOut2;
 astPositionState2[E_EpicsInOut.IN] := stIn2;
 
-// Call the main function block, passing our motors, states, and an enable
+// Call the main function block, passing our motors, states, and the external
+// interlock permit in place of the enable: while the permit is FALSE no state move
+// is executed on either stage.
 fbPositionState2D(
     stMotionStage1:=stMotionStage1,
     astPositionState1:=astPositionState1,
@@ -71,7 +117,7 @@ fbPositionState2D(
     astPositionState2:=astPositionState2,
     eEnumSet:=eStateSet,
     eEnumGet:=eStateGet,
-    bEnable:=TRUE,
+    bEnable:=i_xExtILK_OK,
 );
 
 // Send updates made on the array back to the inputs (VAR_IN_OUT) for maximum clarity
