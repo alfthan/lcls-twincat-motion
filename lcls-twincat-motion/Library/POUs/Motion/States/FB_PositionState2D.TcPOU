@@ -18,6 +18,10 @@
     The motors must already be set up for point-to-point motion via FB_MotionStage, etc., for this function block to work properly.
 
     With no PMPS handling, this FB basically just links the state names with positions in both directions for set and readback.
+
+    EPICS metadata: the STATE container structs below carry their own pv + io pragma. The SET/GET
+    PVs are owned by the caller's eEnumSet/eEnumGet enums, which must carry their pytmc pragma
+    (see FB_PositionState2D_InOut).
 *)
 VAR_IN_OUT
     // The 1st motor to move
@@ -38,21 +42,44 @@ VAR_IN_OUT
         expand: :%.2d
     '}
     astPositionState2: ARRAY[1..GeneralConstants.MAX_STATES] OF ST_PositionState;
-    // Set this to a nonzero value to request a new move. It will be reset to zero every cycle. This should be hooked up to a user's EPICS enum input.
+    // Set this to a nonzero value to request a new move. It will be reset to zero every cycle.
+    // Hook this up to the user's EPICS enum input. That enum owns the EPICS metadata for the SET PV
+    // (pv + io, e.g. pv: STATE:SET io: io in FB_PositionState2D_InOut and ST_StateEpicsToPlc). This
+    // declaration is typed UINT and deliberately carries no pytmc pragma of its own: a pragma here
+    // would publish a second, enum-less record for the same PV instead of letting the caller's enum
+    // own the PV name, the io direction and the enum strings.
     eEnumSet: UINT;
-    // The current state index, or zero if we are not at a state. This should be hooked up to a user's EPICS enum output.
+    // The current state index, or zero if we are not at a state.
+    // Hook this up to the user's EPICS enum output. That enum owns the EPICS metadata for the GET PV
+    // (pv + io, e.g. pv: STATE:GET io: i in FB_PositionState2D_InOut and ST_StatePlcToEpics). This
+    // declaration is typed UINT and deliberately carries no pytmc pragma of its own: a pragma here
+    // would publish a second, enum-less record for the same PV instead of letting the caller's enum
+    // own the PV name, the io direction and the enum strings.
     eEnumGet: UINT;
 END_VAR
 VAR_INPUT
     // Set this to TRUE to enable input state moves, or FALSE to disable them.
     bEnable: BOOL;
-    // Normal EPICS inputs, gathered into a single struct
-    {attribute 'pytmc' := 'pv: STATE'}
+    // Normal EPICS inputs, gathered into a single struct.
+    // The container declares the STATE name segment and the EPICS -> PLC direction (io: i) for the
+    // records that do not set their own; the generated records are <prefix>:STATE:<member>, e.g.
+    // <prefix>:STATE:RESET. Struct members keep the io and field metadata they declare themselves.
+    {attribute 'pytmc' := '
+        pv: STATE
+        io: i
+    '}
     stEpicsToPlc: ST_StateEpicsToPlc;
 END_VAR
 VAR_OUTPUT
-    // Normal EPICS outputs, gathered into a single struct
-    {attribute 'pytmc' := 'pv: STATE'}
+    // Normal EPICS outputs, gathered into a single struct.
+    // The container declares the STATE name segment and the PLC -> EPICS direction (io: o) for the
+    // records that do not set their own; the generated records are <prefix>:STATE:<member>, e.g.
+    // <prefix>:STATE:BUSY, <prefix>:STATE:DONE and <prefix>:STATE:ERRMSG. Struct members keep the io
+    // and field metadata they declare themselves.
+    {attribute 'pytmc' := '
+        pv: STATE
+        io: o
+    '}
     stPlcToEpics: ST_StatePlcToEpics;
 END_VAR
 VAR
