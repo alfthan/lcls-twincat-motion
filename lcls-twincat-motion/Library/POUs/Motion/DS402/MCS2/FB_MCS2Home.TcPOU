@@ -1,7 +1,25 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MCS2Home" Id="{ce23061a-c26c-43ea-9803-dbb2bfd48aba}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2Home
+    <Declaration><![CDATA[(*
+    MCS2 DS402 manual homing
+    Runs the drive-side referencing sequence in DS402 manual HOME mode and, on
+    success, syncs the NC to the drive readback before reporting done.
+
+    Usage:
+      bExecute rising edge : start a full homing cycle. The sequence is always
+                             re-run, an incremental encoder can drift silently.
+      Halt()               : aborts a homing move that is still in progress.
+      Reset()              : returns to IDLING from any state and releases what a
+                             stalled cycle still owns (pending MC_SetPosition and
+                             the drive Run bit), so a cycle stuck in DONE or in
+                             ERROR is recoverable without a PLC restart.
+
+    History:
+      2026-12-01  Reset() now resets the state machine instead of setting a flag
+                  that no state ever read (audit finding, Reset was a no-op).
+*)
+FUNCTION_BLOCK FB_MCS2Home
 VAR_INPUT
     bExecute : BOOL;
 END_VAR
@@ -35,6 +53,17 @@ END_VAR
 END_IF
 
 rtHomeMove(CLK := bExecute);
+
+// Reset() takes priority over the state machine and must return to IDLING from
+// any state, so the cycle ends here and the CASE must not run afterwards. The
+// execute edge is consumed above, so a request that is still asserted cannot
+// restart homing: the caller has to raise bExecute again after the reset.
+IF bReset THEN
+    ResetStateMachine();
+    bHalt := FALSE;
+    bReset := FALSE;
+    RETURN;
+END_IF
 
 CASE eStepState OF
     E_MoveState.IDLING:
@@ -137,12 +166,54 @@ END_VAR
       </Implementation>
     </Method>
     <Method Name="Reset" Id="{5d9bcf8a-a2d5-48c3-b1e1-6c473a08984e}">
-      <Declaration><![CDATA[METHOD Reset : BOOL
+      <Declaration><![CDATA[(*
+    Resets the homing state machine. Returns the FB to IDLING from any state, so
+    a cycle that stalled in DONE (MC_SetPosition never completes) or in ERROR
+    cannot hold bHomeMoveBusy TRUE and block the next HOME request.
+*)
+METHOD Reset : BOOL
 VAR_INPUT
 END_VAR
 ]]></Declaration>
       <Implementation>
-        <ST><![CDATA[THIS^.bReset := TRUE;]]></ST>
+        <ST><![CDATA[// Applied immediately, so the reset also lands while the caller is not invoking
+// this FB: a cycle left busy when the drive was switched out of HOME mode would
+// otherwise never be released and hold the stage permanently busy.
+THIS^.ResetStateMachine();
+// Keep the state machine suppressed for the cycle the reset was seen in, so it
+// cannot pick up a state branch again before the caller drops its request.
+THIS^.bReset := TRUE;
+Reset := TRUE;]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="ResetStateMachine" Id="{b7c4e2d1-58a3-4f6b-9c0d-2e7a41d9b3f5}">
+      <Declaration><![CDATA[(*
+    Forces the homing state machine back to IDLING and releases everything a
+    stalled cycle still owns: a pending MC_SetPosition and the drive homing Run
+    bit. Called from Reset() directly, so it also takes effect while the caller
+    is not invoking this FB (e.g. after the drive was switched out of HOME mode
+    mid-cycle), and from the body's reset branch.
+*)
+METHOD PRIVATE ResetStateMachine
+VAR_INPUT
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[IF NOT __ISVALIDREF(stDS402Drive)
+    OR NOT __ISVALIDREF(stMotionStage) THEN
+   RETURN;
+END_IF
+
+// Cancel a pending NC position sync. Left armed, an MC_SetPosition that never
+// completed would report Done or Error into the next homing cycle.
+fbSetPos(Axis := stMotionStage.Axis, Execute := FALSE);
+// Drop the homing Run bit so the drive stops referencing.
+stDS402Drive.nDriveControl.4 := FALSE;
+tonSettlingTime(IN := FALSE);
+bHomeMoveBusy    := FALSE;
+bHomeMoveDone    := FALSE;
+bHomeMoveAborted := FALSE;
+eStepState       := E_MoveState.IDLING;]]></ST>
       </Implementation>
     </Method>
   </POU>

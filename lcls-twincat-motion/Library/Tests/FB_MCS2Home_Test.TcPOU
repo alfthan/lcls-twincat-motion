@@ -1,0 +1,183 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <POU Name="FB_MCS2Home_Test" Id="{30137ab7-e300-47da-a482-01f72de53d27}" SpecialFunc="None">
+    <Declaration><![CDATA[(*
+    Unit tests for the FB_MCS2Home reset and abort contract.
+    Verifies that Reset() returns the homing state machine to IDLING from every
+    state, clears bHomeMoveBusy/bHomeMoveDone/bHomeMoveAborted and the drive
+    homing Run bit, and that a HOME request can be started again afterwards. A
+    cycle stalled in DONE (MC_SetPosition never completes) or in ERROR must be
+    recoverable without a PLC restart.
+*)
+FUNCTION_BLOCK FB_MCS2Home_Test EXTENDS TcUnit.FB_TestSuite
+VAR
+END_VAR
+]]></Declaration>
+    <Implementation>
+      <ST><![CDATA[TestResetFromInProgressReturnsToIdling();
+TestResetFromErrorWithLatchedError();
+TestResetAppliesWithoutBodyCall();
+TestResetWhileIdlingKeepsStateClean();
+TestHomeRequestStartsAfterReset();
+]]></ST>
+    </Implementation>
+    <Method Name="TestResetFromInProgressReturnsToIdling" Id="{1ef90774-38c1-4619-b61a-4a79e969e7d9}">
+      <Declaration><![CDATA[METHOD PRIVATE TestResetFromInProgressReturnsToIdling
+VAR_INST
+    fbSut : FB_MCS2Home;
+    stMotionStage : ST_MotionStage;
+    stDrive : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// Walk IDLING -> INIT -> STARTED -> IN_PROGRESS. TargetReached and the op-mode
+// specific Bit13 stay clear, so the drive is still referencing.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.eStepState = E_MoveState.IN_PROGRESS, 'Homing cycle should be in IN_PROGRESS');
+AssertTrue(fbSut.bHomeMoveBusy, 'Homing cycle should report busy while in progress');
+AssertTrue(stDrive.nDriveControl.4, 'The homing Run bit should be set while homing');
+
+fbSut.Reset();
+
+AssertTrue(fbSut.eStepState = E_MoveState.IDLING, 'Reset should return to IDLING from IN_PROGRESS');
+AssertFalse(fbSut.bHomeMoveBusy, 'Reset should clear bHomeMoveBusy');
+AssertFalse(fbSut.bHomeMoveDone, 'Reset should clear bHomeMoveDone');
+AssertFalse(fbSut.bHomeMoveAborted, 'Reset should clear bHomeMoveAborted');
+AssertFalse(stDrive.nDriveControl.4, 'Reset should clear the drive homing Run bit');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestResetFromErrorWithLatchedError" Id="{62f821b6-2f40-42de-845a-ed62a1a915b2}">
+      <Declaration><![CDATA[METHOD PRIVATE TestResetFromErrorWithLatchedError
+VAR_INST
+    fbSut : FB_MCS2Home;
+    stMotionStage : ST_MotionStage;
+    stDrive : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// An error latched outside this FB (e.g. by the NC) aborts the cycle at INIT, and
+// ERROR only releases once that error is gone: without a working reset the stage
+// would stay in the manual HOME mode for ever.
+stMotionStage.bError := TRUE;
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.eStepState = E_MoveState.ERROR, 'A latched error should move homing to ERROR');
+
+fbSut.Reset();
+
+AssertTrue(fbSut.eStepState = E_MoveState.IDLING, 'Reset should escape ERROR while the error is still latched');
+AssertFalse(fbSut.bHomeMoveBusy, 'Reset should clear bHomeMoveBusy');
+AssertFalse(fbSut.bHomeMoveAborted, 'Reset must not report an abort');
+
+// The next invocation consumes the reset and must not re-enter the state machine.
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.eStepState = E_MoveState.IDLING, 'The reset cycle must not restart the state machine');
+AssertFalse(fbSut.bHomeMoveBusy, 'The reset cycle must not leave the FB busy');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestResetAppliesWithoutBodyCall" Id="{1cacdb25-9640-460c-bed4-5d559380eb17}">
+      <Declaration><![CDATA[METHOD PRIVATE TestResetAppliesWithoutBodyCall
+VAR_INST
+    fbSut : FB_MCS2Home;
+    stMotionStage : ST_MotionStage;
+    stDrive : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// Two cycles start a homing move and set the drive Run bit.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.bHomeMoveBusy, 'Homing cycle should be busy once started');
+AssertTrue(stDrive.nDriveControl.4, 'The homing Run bit should be set while homing');
+
+// The caller switches the drive out of HOME mode and stops invoking this FB, so
+// the reset branch in the body never runs. Reset() alone has to release the
+// cycle, otherwise bHomeMoveBusy stays latched and no move can ever start again.
+fbSut.Reset();
+
+AssertTrue(fbSut.eStepState = E_MoveState.IDLING, 'Reset should return to IDLING without a body call');
+AssertFalse(fbSut.bHomeMoveBusy, 'Reset should release bHomeMoveBusy without a body call');
+AssertFalse(stDrive.nDriveControl.4, 'Reset should clear the drive homing Run bit without a body call');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestResetWhileIdlingKeepsStateClean" Id="{e2a94fed-b410-4348-bea4-497572fec785}">
+      <Declaration><![CDATA[METHOD PRIVATE TestResetWhileIdlingKeepsStateClean
+VAR_INST
+    fbSut : FB_MCS2Home;
+    stMotionStage : ST_MotionStage;
+    stDrive : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// A reset on an idle FB is the caller's fault-acknowledge path: it must stay in
+// IDLING and must not report an abort or a done edge.
+stDrive.nDriveControl := 16#1F;
+fbSut.Reset();
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.eStepState = E_MoveState.IDLING, 'Reset on an idle FB should keep IDLING');
+AssertFalse(fbSut.bHomeMoveBusy, 'Reset outside a cycle must not report busy');
+AssertFalse(fbSut.bHomeMoveDone, 'Reset outside a cycle must not report done');
+AssertFalse(fbSut.bHomeMoveAborted, 'Reset outside a cycle must not report an abort');
+AssertFalse(stDrive.nDriveControl.4, 'Reset should clear the homing Run bit');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+    <Method Name="TestHomeRequestStartsAfterReset" Id="{fca05eb3-8374-4273-95bc-003ec877187a}">
+      <Declaration><![CDATA[METHOD PRIVATE TestHomeRequestStartsAfterReset
+VAR_INST
+    fbSut : FB_MCS2Home;
+    stMotionStage : ST_MotionStage;
+    stDrive : ST_DS402Drive;
+END_VAR
+]]></Declaration>
+      <Implementation>
+        <ST><![CDATA[TEST(__POUNAME());
+
+// Run into IN_PROGRESS and reset out of it, as an operator would after a stall.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+fbSut.Reset();
+// Caller drops its request; this invocation consumes the reset.
+fbSut(bExecute := FALSE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.eStepState = E_MoveState.IDLING, 'Homing should be idle after a reset');
+
+// A new HOME request must start a new cycle: a stale busy flag would block it.
+fbSut(bExecute := TRUE, stDS402Drive := stDrive, stMotionStage := stMotionStage);
+
+AssertTrue(fbSut.bHomeMoveBusy, 'A HOME request after a reset should start a new cycle');
+AssertTrue(fbSut.eStepState = E_MoveState.INIT, 'The new cycle should leave IDLING');
+
+TEST_FINISHED();
+]]></ST>
+      </Implementation>
+    </Method>
+  </POU>
+</TcPlcObject>
