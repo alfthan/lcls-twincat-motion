@@ -48,7 +48,7 @@ VAR_OUTPUT
     bMotorCountError: BOOL;
 END_VAR
 VAR
-    bptm: BeamParameterTransitionManager;
+    fbBptm: BeamParameterTransitionManager;
     bDoneMoving: BOOL;
     nPrevID: UDINT;
     nIndex: DINT;
@@ -86,18 +86,18 @@ bMotorCountError S= nActiveMotorCount > MotionConstants.MAX_STATE_MOTORS;
     <Action Name="HandleTimeout" Id="{47918ef2-270e-45c7-89d1-13860ad00457}">
       <Implementation>
         <ST><![CDATA[
-// Measure the time that the bptm is busy
+// Measure the time that the fbBptm is busy
 tonArbiter(
-    IN:=bptm.bBusy,
+    IN:=fbBptm.bBusy,
     PT:=tArbiterTimeout,
     Q=>bArbiterTimeout,
 );
 bTransitionAuthorized := bInternalAuth OR (bArbiterTimeout AND bMoveOnArbiterTimeout);
 
 // Trip the beam for BPTM timeouts if we want to move
-// Only reset at safe beam OR at no bptm errors (some other FF should catch additional issues)
+// Only reset at safe beam OR at no fbBptm errors (some other FF should catch additional issues)
 ffBPTMTimeoutAndMove.i_xOK := NOT (bArbiterTimeout AND bMoveOnArbiterTimeout AND bEnable);
-ffBPTMTimeoutAndMove.i_xReset S= bResetBPTMTimeout OR (bptm.bDone AND NOT bptm.bError);
+ffBPTMTimeoutAndMove.i_xReset S= bResetBPTMTimeout OR (fbBptm.bDone AND NOT fbBptm.bError);
 ffBPTMTimeoutAndMove.i_xReset R= NOT ffBPTMTimeoutAndMove.i_xOK;
 ffBPTMTimeoutAndMove.i_xReset := ffBPTMTimeoutAndMove.i_xReset OR NOT bEnable;
 ffBPTMTimeoutAndMove(
@@ -112,7 +112,7 @@ ffBPTMTimeoutAndMove(
     <Action Name="RunBPTM" Id="{2a8eea81-b08c-4171-a9e1-1702d22d9fba}">
       <Implementation>
         <ST><![CDATA[
-bptm(
+fbBptm(
     fbArbiter:=fbArbiter,
     i_sDeviceName:=sDeviceName,
     i_TransitionAssertionID:=stTransParams.nRequestAssertionID,
@@ -127,8 +127,8 @@ bptm(
 );
 
 // Trip the beam for BPTM Errors
-ffBPTMError.i_xOK := NOT bptm.bError;
-ffBPTMError.i_xReset S= bptm.bDone AND ffBPTMError.i_xOK;
+ffBPTMError.i_xOK := NOT fbBptm.bError;
+ffBPTMError.i_xReset S= fbBptm.bDone AND ffBPTMError.i_xOK;
 ffBPTMError.i_xReset R= NOT ffBPTMError.i_xOK;
 ffBPTMError(
     i_DevName := sDeviceName,
@@ -147,12 +147,12 @@ bDoneMoving := TRUE;
 FOR nIndex := 1 TO nActiveMotorCount DO
     bDoneMoving := bDoneMoving AND NOT astMotionStage[nIndex].bBusy AND NOT astMotionStage[nIndex].bExecute;
 END_FOR
-// Reset bDoneMoving if the goal has changed to reset bptm's motor done for an in-place transition
+// Reset bDoneMoving if the goal has changed to reset fbBptm's motor done for an in-place transition
 // This allows us to change to a new beam state without requiring a motor state change
 // BPTM only checks for this "done" transition after the transition has been authorized, so we may need to wait
 bDoneResetQueued S= nPrevID <> stGoalParams.nRequestAssertionID;
-bDoneMoving R= bDoneResetQueued AND bptm.q_xTransitionAuthorized;
-bDoneResetQueued R= bptm.q_xTransitionAuthorized;
+bDoneMoving R= bDoneResetQueued AND fbBptm.q_xTransitionAuthorized;
+bDoneResetQueued R= fbBptm.q_xTransitionAuthorized;
 nPrevID := stGoalParams.nRequestAssertionID;
 ]]></ST>
       </Implementation>

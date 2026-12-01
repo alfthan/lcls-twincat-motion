@@ -55,9 +55,9 @@ END_IF
 fbMotionStage(stMotionStage:=stMotionStage);
 
 IF bLocalInit THEN
-    stMotionStage.stAxisParametersExposed.bCtrlEnablePosDiffControl     := 100;
-    stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMaxControl   := 101;
-    stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMinControl   := 102;
+    stMotionStage.stAxisParametersExposed.nCtrlEnablePosDiffControl     := 100;
+    stMotionStage.stAxisParametersExposed.nEncEnableSoftEndMaxControl   := 101;
+    stMotionStage.stAxisParametersExposed.nEncEnableSoftEndMinControl   := 102;
     stMotionStage.stAxisParametersExposed.fAccelerationMax              := 103;
     stMotionStage.stAxisParametersExposed.fCtrlPosDiffMax               := 104;
     stMotionStage.stAxisParametersExposed.fCtrlPosDiffMaxTime           := 105;
@@ -71,9 +71,9 @@ IF bLocalInit THEN
     bLocalInit := FALSE;
 
     bAllModified :=
-        stMotionStage.stAxisParametersExposed.bCtrlEnablePosDiffControl     <> stMotionStage.stAxisParameters.bCtrlEnablePosDiffControl AND
-        stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMaxControl   <> stMotionStage.stAxisParameters.bEncEnableSoftEndMaxControl AND
-        stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMinControl   <> stMotionStage.stAxisParameters.bEncEnableSoftEndMinControl AND
+        stMotionStage.stAxisParametersExposed.nCtrlEnablePosDiffControl     <> stMotionStage.stAxisParameters.bCtrlEnablePosDiffControl AND
+        stMotionStage.stAxisParametersExposed.nEncEnableSoftEndMaxControl   <> stMotionStage.stAxisParameters.bEncEnableSoftEndMaxControl AND
+        stMotionStage.stAxisParametersExposed.nEncEnableSoftEndMinControl   <> stMotionStage.stAxisParameters.bEncEnableSoftEndMinControl AND
         stMotionStage.stAxisParametersExposed.fAccelerationMax              <> stMotionStage.stAxisParameters.fAccelerationMax AND
         stMotionStage.stAxisParametersExposed.fCtrlPosDiffMax               <> stMotionStage.stAxisParameters.fCtrlPosDiffMax AND
         stMotionStage.stAxisParametersExposed.fCtrlPosDiffMaxTime           <> stMotionStage.stAxisParameters.fCtrlPosDiffMaxTime AND
@@ -106,9 +106,9 @@ bReady :=
 
 IF bReady THEN
     bDone :=
-        stMotionStage.stAxisParametersExposed.bCtrlEnablePosDiffControl     = stMotionStage.stAxisParameters.bCtrlEnablePosDiffControl AND
-        stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMaxControl   = stMotionStage.stAxisParameters.bEncEnableSoftEndMaxControl AND
-        stMotionStage.stAxisParametersExposed.bEncEnableSoftEndMinControl   = stMotionStage.stAxisParameters.bEncEnableSoftEndMinControl AND
+        stMotionStage.stAxisParametersExposed.nCtrlEnablePosDiffControl     = stMotionStage.stAxisParameters.bCtrlEnablePosDiffControl AND
+        stMotionStage.stAxisParametersExposed.nEncEnableSoftEndMaxControl   = stMotionStage.stAxisParameters.bEncEnableSoftEndMaxControl AND
+        stMotionStage.stAxisParametersExposed.nEncEnableSoftEndMinControl   = stMotionStage.stAxisParameters.bEncEnableSoftEndMinControl AND
         stMotionStage.stAxisParametersExposed.fAccelerationMax              = stMotionStage.stAxisParameters.fAccelerationMax AND
         stMotionStage.stAxisParametersExposed.fCtrlPosDiffMax               = stMotionStage.stAxisParameters.fCtrlPosDiffMax AND
         stMotionStage.stAxisParametersExposed.fCtrlPosDiffMaxTime           = stMotionStage.stAxisParameters.fCtrlPosDiffMaxTime AND

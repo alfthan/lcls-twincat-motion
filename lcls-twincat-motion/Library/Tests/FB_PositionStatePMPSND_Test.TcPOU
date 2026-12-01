@@ -890,7 +890,7 @@ CASE nState OF
             sDeviceName:='test',
             sTransitionKey:='trans',
         );
-        IF fb_Move1D.fbPMPSCore.fbMotionBPTM.bptm.eBPTMState = E_BPTMState.WaitForBP THEN
+        IF fb_Move1D.fbPMPSCore.fbMotionBPTM.fbBptm.eBPTMState = E_BPTMState.WaitForBP THEN
             AssertTrue(
                 fbArbiter1D.CheckRequestInPool(astBeam[E_TestStates.TARGET1].nRequestAssertionID),
                 'Destination bp should have been in the arbiter3',

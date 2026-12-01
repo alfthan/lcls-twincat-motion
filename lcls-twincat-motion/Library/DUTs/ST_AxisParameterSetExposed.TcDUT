@@ -28,9 +28,9 @@ STRUCT
     {attribute 'pytmc' := '
         pv: PosLagEn
         io: i
-        field: DESC TRUE if position lag monitor (also known as stall monitor) is enabled.
+        field: DESC Word bitfield, bit 0 set if position lag monitor (also known as stall monitor) is enabled.
     '}
-    bCtrlEnablePosDiffControl   : WORD;  // Enable/Disable state of Position Lag Monitor.
+    nCtrlEnablePosDiffControl   : WORD;  // Word bitfield; bit 0 enables the Position Lag Monitor (also known as stall monitor).
     {attribute 'pytmc' := '
         pv: PosLagVal
         io: i
@@ -48,15 +48,15 @@ STRUCT
     {attribute 'pytmc' := '
         pv: SLimMinEn
         io: i
-        field: DESC TRUE if controller static minimum limit is enabled.
+        field: DESC Word bitfield, bit 0 set if controller static minimum limit is enabled.
     '}
-    bEncEnableSoftEndMinControl : WORD;  // Enable/Disable state of controller static minimum limit.
+    nEncEnableSoftEndMinControl : WORD;  // Word bitfield; bit 0 enables the controller static minimum limit.
     {attribute 'pytmc' := '
         pv: SLimMaxEn
         io: i
-        field: DESC TRUE if controller static maximum limit is enabled.
+        field: DESC Word bitfield, bit 0 set if controller static maximum limit is enabled.
     '}
-    bEncEnableSoftEndMaxControl : WORD;  // Enable/Disable state of controller static maximum limit.
+    nEncEnableSoftEndMaxControl : WORD;  // Word bitfield; bit 0 enables the controller static maximum limit.
     {attribute 'pytmc' := '
         pv: SLimMin
         io: i
