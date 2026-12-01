@@ -60,21 +60,21 @@ STRUCT
         io: i
         field: DESC Forward Enable Interlocks
     '}
-    stEPSForwardEnable: DUT_EPS;
+    stEPSForwardEnable: ST_EPS;
     // Backward Enable EPS struct
     {attribute 'pytmc' := '
         pv: PLC:stEPSB
         io: i
         field: DESC Backward Enable Interlocks
     '}
-    stEPSBackwardEnable: DUT_EPS;
+    stEPSBackwardEnable: ST_EPS;
     // Power Enable EPS struct
     {attribute 'pytmc' := '
         pv: PLC:stEPSP
         io: i
         field: DESC Power Interlocks
     '}
-    stEPSPowerEnable: DUT_EPS;
+    stEPSPowerEnable: ST_EPS;
 
     (* Settings *)
     // Name to use for log messages, fast faults, etc.
