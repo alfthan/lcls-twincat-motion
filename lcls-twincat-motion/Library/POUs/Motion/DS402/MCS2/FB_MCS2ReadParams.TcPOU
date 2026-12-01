@@ -1,19 +1,72 @@
 ﻿<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MCS2ReadParams" Id="{26b1eb2f-7113-4b0e-bfa2-acd56d914490}" SpecialFunc="None">
-    <Declaration><![CDATA[FUNCTION_BLOCK FB_MCS2ReadParams
+    <Declaration><![CDATA[// FB_MCS2ReadParams -- assembly-level "params init" trigger generator for a
+// three-channel (CH1..CH3) MCS2 digital servo drive assembly.
+//
+// Purpose
+//   Waits until every MCS2 channel of the assembly has reported its axis/NC
+//   parameters as initialised (ST_MotionStage.bAxisParamsInit), then emits a
+//   one-cycle params-init trigger and repeats that pulse every nReadTime. The
+//   pulse is the signal a channel parameter reader keys off to run its first
+//   read and its subsequent periodic refresh.
+//
+// Usage
+//   Call unconditionally, once per PLC cycle, from the assembly or drive
+//   manager POU, wiring stMCS2Chan1Stage..stMCS2Chan3Stage REF= the three
+//   stage structures that make up the assembly. The bAxisParamsInit flags are
+//   driven by the per-axis parameter read (MC_ReadParameterSet done, e.g.
+//   FB_MotionStageMCS2.ExposedParameters / FB_ReadChanParameters); this block
+//   only consumes them and never writes them. The logic is edge- and
+//   timer-based, so it must not be called conditionally or skipped.
+//
+// Objectives
+//   * Start parameter reading only once every channel of the assembly is
+//     initialised, never on a partially initialised assembly.
+//   * Rate-limit the read request to one trigger per nReadTime so the
+//     EtherCAT mailbox is not flooded.
+//   * Do so without blocking waits, leaving the PLC cycle time unaffected.
+//
+// History
+//   2025-10-28  Yann Stephen Mandza  <ysmandza@slac.stanford.edu>
+//       Created in the DS402/MCS2 refactor (homing configuration, channel
+//       state refactor and functional splits).
+//   2026-12-01  Documentation pass
+//       Added this POU header and the declaration comments required by
+//       conv_321640e095c0.
+
+FUNCTION_BLOCK FB_MCS2ReadParams
 VAR_IN_OUT
+    // Channel 1 stage data of the assembly. Read only: the block inspects
+    // bAxisParamsInit and does not modify the structure.
     stMCS2Chan1Stage : ST_MotionStage;
+    // Channel 2 stage data of the assembly (read only, see channel 1).
     stMCS2Chan2Stage : ST_MotionStage;
+    // Channel 3 stage data of the assembly (read only, see channel 1).
     stMCS2Chan3Stage : ST_MotionStage;
 END_VAR
 VAR
+    // Per-channel parameter reader instances (CH1..CH3). Declared for the
+    // channel parameter read pass; the implementation below does not
+    // reference them, because the reads are issued per stage by
+    // FB_ReadChanParameters.
     fbReadChan1Params : FB_ReadChanParameters;
     fbReadChan2Params : FB_ReadChanParameters;
     fbReadChan3Params : FB_ReadChanParameters;
+    // Rising-edge detector on "all three channels initialised": Q is TRUE for
+    // one cycle on the assembly-wide params-init transition and starts the
+    // first read cycle.
     rtExecParamsRead: R_TRIG;
+    // On-delay timer that spaces successive read triggers. PT is loaded from
+    // nReadTime, so it defines the interval between two triggers.
     tonSDOReadTrigger: TON;
+    // One-cycle trigger latch: set when tonSDOReadTrigger.Q is TRUE and
+    // consumed (cleared) on the following cycle to re-arm the timer. This is
+    // the params-init pulse a parameter reader keys off.
     bChanReadTrigger: BOOL;
+    // Interval between two successive read triggers, as a TIME literal in
+    // hours/minutes/seconds/milliseconds (default T#2S = 2 s). Not a cycle
+    // count.
     nReadTime : TIME  := T#2S;
 END_VAR
 ]]></Declaration>
