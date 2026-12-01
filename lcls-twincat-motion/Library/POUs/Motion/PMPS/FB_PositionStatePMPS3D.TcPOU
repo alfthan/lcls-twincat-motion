@@ -76,6 +76,9 @@ VAR_INPUT
     stPMPSEpicsToPlc: ST_StatePMPSEpicsToPlc;
     // Set this to TRUE to re-read the loaded database immediately (useful for debug)
     bReadDBNow: BOOL;
+    // Set to TRUE to acknowledge and clear this state mover's latched PMPS fast faults
+    // (invalid goal, PMPS key conflict). This is not the same as a motion reset.
+    bReset: BOOL;
 END_VAR
 VAR_OUTPUT
     // Normal EPICS outputs, gathered into a single struct
@@ -130,6 +133,7 @@ fbPMPSCore(
     sTransitionKey:=sTransitionKey,
     nCurrGoal:=fbCore.nCurrGoal,
     bReadDBNow:=bReadDBNow,
+    bReset:=bReset,
     stDbStateParams=>stDbStateParams,
 );
 

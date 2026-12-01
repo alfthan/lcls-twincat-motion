@@ -32,6 +32,9 @@ VAR_INPUT
     eStatePMPSStatus: E_StatePMPSStatus;
     // Connect from bptm bTransitionAuthorized
     bTransitionAuthorized: BOOL;
+    // Acknowledge: set to TRUE to clear the latched invalid-goal fast fault of every motor.
+    // Each per-motor acknowledge additionally requires that motor to have a valid goal again.
+    bReset: BOOL;
 END_VAR
 VAR_OUTPUT
     // Per-motor enable state we send to MC_Power. This is a pass-through from stMotionStage.
@@ -83,6 +86,7 @@ FOR nIter := 1 TO nActiveMotorCount DO
         nGoalStateIndex:=nGoalStateIndex,
         eStatePMPSStatus:=eStatePMPSStatus,
         bTransitionAuthorized:=bTransitionAuthorized,
+        bReset:=bReset,
         bEnabled=>abEnabled[nIter],
         bForwardEnabled=>abForwardEnabled[nIter],
         bBackwardEnabled=>abBackwardEnabled[nIter],

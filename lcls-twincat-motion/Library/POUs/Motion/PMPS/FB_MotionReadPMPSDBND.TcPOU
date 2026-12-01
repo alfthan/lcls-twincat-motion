@@ -17,6 +17,12 @@
 
     This will also re-read in the event that the input position state keys change in any way,
     provided that we've read once before.
+
+    The internal-error fast fault (conflicting or duplicated PMPS keys) is latched: it does not
+    auto-reset. Every key-selection pass recomputes bError, so fixing the keys clears bError on
+    its own, but the fast fault itself clears only when the caller acknowledges it with bReset.
+    A programmer error therefore stays visible until someone deliberately dismisses it, and the
+    beam can be restored without a controller restart.
 *)
 VAR_IN_OUT
     // Each motor's respective position states along its direction. These will not be modified.
@@ -31,13 +37,18 @@ VAR_INPUT
     sDeviceName: STRING;
     // For debug: set this to TRUE in online mode to read the database immediately.
     bReadNow: BOOL;
+    // Acknowledge: set to TRUE to clear the latched internal-error fast fault.
+    // Only honored while the key selection is conflict-free (NOT bError), so the fault can never
+    // be dismissed while the programmer error is still present.
+    bReset: BOOL;
 END_VAR
 VAR_OUTPUT
     // The raw lookup results from this FB. Index 0 is the transition beam, the rest of the indices match the state positions.
     astDbStateParams: ARRAY[0..GeneralConstants.MAX_STATES] OF ST_DbStateParams;
     // TRUE if we've had at least one successful read.
     bFirstReadDone: BOOL;
-    // This will be set to TRUE if there was an error reading from the database.
+    // TRUE if the current key selection is invalid (conflicting or duplicated PMPS keys).
+    // Recomputed during every key-selection pass, so it drops out once the keys are fixed.
     bError: BOOL;
 END_VAR
 VAR
@@ -115,7 +126,10 @@ bFirstReadDone S= ftRead.Q AND NOT fbReadPmpsDb.bError;
         <ST><![CDATA[
 ffError(
     i_xOK:=NOT bError,
-    i_xAutoReset:=TRUE,
+    // Latching fault: it never clears on its own. Acknowledge with bReset once the key selection
+    // is conflict-free, which is the verified-good configuration for this state mover.
+    i_xAutoReset:=FALSE,
+    i_xReset:=bReset AND NOT bError,
     i_DevName:=sDeviceName,
     i_Desc:='Programmer error selecting state names in ND motion FB',
     i_TypeCode:=E_MotionFFType.INTERNAL_ERROR,
@@ -128,6 +142,10 @@ ffError(
       <Implementation>
         <ST><![CDATA[
 // Fill the lookup key information in astDbStateParams based on the strings from astPositionState and sTransitionKey.
+
+// Recompute the error state from scratch on every pass: a fixed configuration must be able to
+// clear bError, because the latched fast fault is only acknowledged while NOT bError.
+bError := FALSE;
 
 // Start by emptying any pre-existing values
 FOR nIterState := 0 TO GeneralConstants.MAX_STATES DO

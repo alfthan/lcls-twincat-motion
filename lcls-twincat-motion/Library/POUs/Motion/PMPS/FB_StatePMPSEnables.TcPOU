@@ -12,6 +12,11 @@
 
     With no goals or other strange states, the motor is permitted to move in either direction
     to help restore it to a known position.
+
+    The invalid-goal fast fault is latched: it does not auto-reset, so an invalid goal stays
+    visible until the caller acknowledges it with bReset. The acknowledge is only honored once a
+    valid goal is back (bValidGoal), which is the state where the virtual limits this block
+    enforces are known to be correct again.
 *)
 VAR_IN_OUT
     // The motor with a position state.
@@ -30,6 +35,9 @@ VAR_INPUT
     eStatePMPSStatus: E_StatePMPSStatus;
     // Connect to the BPTM
     bTransitionAuthorized: BOOL;
+    // Acknowledge: set to TRUE to clear the latched invalid-goal fast fault.
+    // Only honored while a valid goal is present (bValidGoal).
+    bReset: BOOL;
 END_VAR
 VAR_OUTPUT
     // The enable state we send to MC_Power. This is a pass-through from stMotionStage.
@@ -124,7 +132,10 @@ END_IF]]></ST>
         <ST><![CDATA[
 ffNoGoal(
     i_xOK:=bValidGoal,
-    i_xAutoReset:=TRUE,
+    // Latching fault: it never clears on its own. Acknowledge with bReset once a valid goal is back,
+    // which is the state where the virtual limits are once again trustworthy.
+    i_xAutoReset:=FALSE,
+    i_xReset:=bReset AND bValidGoal,
     i_DevName:=stMotionStage.sName,
     i_Desc:='Invalid goal position in state move',
     i_TypeCode:=E_MotionFFType.INVALID_GOAL,
