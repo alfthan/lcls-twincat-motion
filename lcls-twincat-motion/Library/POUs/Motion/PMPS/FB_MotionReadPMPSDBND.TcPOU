@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MotionReadPMPSDBND" Id="{d57cc3a9-6332-4332-bcc7-1d1c0dd5e201}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MotionReadPMPSDBND
@@ -41,7 +41,7 @@ VAR_OUTPUT
     bError: BOOL;
 END_VAR
 VAR
-    ffError: FB_FastFault;
+    ffError: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
     fbReadPmpsDb: FB_JsonDocToSafeBP;
     ftDbBusy: F_TRIG;
     ftRead: F_TRIG;

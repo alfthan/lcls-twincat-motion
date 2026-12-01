@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_PerMotorFFOND" Id="{63251316-84c1-4557-ae64-15075eeb972a}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_PerMotorFFOND
@@ -28,7 +28,7 @@ VAR_OUTPUT
 END_VAR
 VAR
     afbEncError: ARRAY[1..MotionConstants.MAX_STATE_MOTORS] OF FB_EncErrorFFO;
-    ffProgrammerError: FB_FastFault;
+    ffProgrammerError: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
     nIter: DINT;
 END_VAR
 ]]></Declaration>

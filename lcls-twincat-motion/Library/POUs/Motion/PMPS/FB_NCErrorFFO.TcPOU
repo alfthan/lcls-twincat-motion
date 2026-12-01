@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_NCErrorFFO" Id="{37479e14-c03d-4022-bd1f-ea03fb5fd29c}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_NCErrorFFO
@@ -54,7 +54,7 @@ END_VAR
 VAR
     bInit: BOOL;
     stBeamParams: ST_BeamParams;
-    fbFF: FB_FastFault;
+    fbFF: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
     rtTrip: R_TRIG;
 END_VAR
 ]]></Declaration>

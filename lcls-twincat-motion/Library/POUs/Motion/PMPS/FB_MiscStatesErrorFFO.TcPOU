@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1" ProductVersion="3.1.4022.18">
   <POU Name="FB_MiscStatesErrorFFO" Id="{89bc15f3-9d13-41da-a444-416428941e28}" SpecialFunc="None">
     <Declaration><![CDATA[FUNCTION_BLOCK FB_MiscStatesErrorFFO
@@ -39,13 +39,13 @@ VAR CONSTANT
 END_VAR
 VAR
     // If the beam parameters are wrong, it is a fault! This encompasses all unknown arbiter-related errors.
-    ffBeamParamsOk: FB_FastFault;
+    ffBeamParamsOk: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
     // If we asked for zero rate (NC or SC) then we can cut the beam early. This is somewhat redundant.
-    ffZeroRate: FB_FastFault;
+    ffZeroRate: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
     // Trip the beam for unknown state
-    ffUnknown: FB_FastFault;
+    ffUnknown: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
     // Trip the beam (no autoreset) if ffBeamParamsOK faults/resets multiple times too quickly.
-    ffDebounce: FB_FastFault;
+    ffDebounce: FB_FastFault := (i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
 
     // Number of consecutive trips so far
     nTripCount: UINT;

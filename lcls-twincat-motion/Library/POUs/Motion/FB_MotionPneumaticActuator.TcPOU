@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="FB_MotionPneumaticActuator" Id="{3965ca68-046c-4858-93f1-aaf5b6059f9e}" SpecialFunc="None">
     <Declaration><![CDATA[(*This function blcok implements a pnuematic actuator. That can be signle or double acting by setting the ibSingleCntrl accordingly*)
@@ -43,7 +43,7 @@ VAR
     fbFF    :    FB_FastFault :=(
         i_DevName := 'MPA',
         i_Desc := 'Fault occurs when the device is moving',
-        i_TypeCode := E_MotionFFType.PNEUMATIC_MOVE);
+        i_TypeCode := E_MotionFFType.PNEUMATIC_MOVE, i_xVetoable := TRUE); // Veto device may mask this fault (explicit opt-in)
 
     (*Init*)
     xFirstPass    :    BOOL;
