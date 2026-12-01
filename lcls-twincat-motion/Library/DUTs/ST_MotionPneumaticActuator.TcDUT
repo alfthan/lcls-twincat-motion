@@ -28,7 +28,7 @@ STRUCT
     //Controls
     //Digital outputs
     {attribute 'pytmc' := '
-    pv: bRetractDigitalOutput;
+    pv: PLC:bRetractDigitalOutput
     io: i;
     field: ONAM FALSE
     field: ZNAM TRUE
@@ -36,7 +36,7 @@ STRUCT
     '}
     q_bRetract    :    BOOL;
     {attribute 'pytmc' := '
-    pv: bInsertDigitalOutput;
+    pv: PLC:bInsertDigitalOutput
     io: i;
     field: ONAM FALSE
     field: ZNAM TRUE
@@ -47,7 +47,7 @@ STRUCT
 
     //Logic and supervisory
     {attribute 'pytmc' := '
-    pv: bInterlockOK;
+    pv: PLC:bInterlockOK
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
@@ -55,7 +55,7 @@ STRUCT
     '}
     bILK_OK: BOOL;
     {attribute 'pytmc' := '
-    pv: bInsertEnable;
+    pv: PLC:bInsertEnable
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
@@ -63,7 +63,7 @@ STRUCT
     '}
     bInsertOK    :    BOOL;
     {attribute 'pytmc' := '
-    pv: bRetractEnable;
+    pv: PLC:bRetractEnable
     io: i;
     field: ZNAM FALSE
     field: ONAM TRUE
@@ -74,13 +74,13 @@ STRUCT
     (* Commands *)
     // Used from Epics to comand the actuator to  move
     {attribute 'pytmc' := '
-    pv: CMD:IN;
+    pv: PLC:bInsertCmd
     io: io;
     field: DESC Used by EPICS and internally to request Insert motion
     '}
     bInsert_SW        :    BOOL;
     {attribute 'pytmc' := '
-    pv: CMD:OUT;
+    pv: PLC:bRetractCmd
     io: io;
     field: DESC Used by EPICS and internally to request retract motion
     '}
@@ -89,7 +89,7 @@ STRUCT
     (*Returns*)
      // TRUE if in the middle of a command
     {attribute 'pytmc' := '
-     pv: bBusy
+     pv: PLC:bBusy
      io: i
      field: ONAM FALSE
      field: ZNAM TRUE
@@ -98,7 +98,7 @@ STRUCT
     bBusy: BOOL;
     // TRUE if we've done a command and it has finished
     {attribute 'pytmc' := '
-     pv: bDone
+     pv: PLC:bDone
      io: i
      field: ONAM FALSE
      field: ZNAM TRUE
@@ -106,7 +106,7 @@ STRUCT
     '}
     bDone: BOOL;
      {attribute 'pytmc' := '
-        pv: bReset
+        pv: PLC:bReset
         io: io
         field: ZNAM FALSE
         field: ONAM TRUE
@@ -138,7 +138,7 @@ STRUCT
     '}
     sErrorMessage: STRING;
     {attribute 'pytmc' := '
-    pv: nPositionState ;
+    pv: PLC:nPositionState
     type: mbbi ;
     field: ZRST RETRACTED ;
     field: ONST INSERTED ;
