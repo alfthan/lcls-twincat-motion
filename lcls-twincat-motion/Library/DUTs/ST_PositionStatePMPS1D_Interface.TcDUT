@@ -1,0 +1,64 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<TcPlcObject Version="1.1.0.1">
+  <DUT Name="ST_PositionStatePMPS1D_Interface" Id="{03d9673a-e41c-419d-86fc-b77847359660}">
+    <Declaration><![CDATA[TYPE ST_PositionStatePMPS1D_Interface :
+(*
+    The complete command and status interface of FB_PositionStatePMPS1D_InOut.
+
+    Purpose:
+        Gather everything a caller must supply to (and read back from) a 1D
+        PMPS in/out device into one struct, so the block exposes a single
+        VAR_IN_OUT terminal instead of one terminal per field.
+
+    Usage:
+        Declare one of these per device, fill in stMotionStage, stIn and stOut,
+        then pass it to FB_PositionStatePMPS1D_InOut.stInterface. The STATE:SET
+        and STATE:GET enums are read and written through the same struct, so the
+        whole interface can be copied, handed to another block, or versioned as
+        one unit.
+
+    Note:
+        The shared PMPS collaborators (fbFFHWO, fbArbiter) are part of this
+        struct too, so the block really does have one terminal. They remain
+        owned and called by the application: passing the struct by reference
+        does not copy them, and many device structs may point at the same
+        FB_HardwareFFOutput and FB_Arbiter instances.
+
+    Objectives:
+        - One VAR_IN_OUT terminal carries the full device interface.
+        - Every member is commented and carries the same pytmc pragma it had as
+          a standalone FB terminal.
+
+    History:
+        taio-generic-0, 2026-12-01: created to consolidate the separate
+            VAR_IN_OUT terminals and eStateSet/eStateGet variables of
+            FB_PositionStatePMPS1D_InOut (audit finding 1340).
+*)
+STRUCT
+    // The motion stage this device drives, including its axis reference, limits and status.
+    stMotionStage: ST_MotionStage;
+    // Parameters and readback of the "IN" position state.
+    stIn: ST_PositionState;
+    // Parameters and readback of the "OUT" position state.
+    stOut: ST_PositionState;
+    // The PMPS fast fault output this device faults to. Application-owned and shared between devices; declare it once and point every device struct at it.
+    fbFFHWO: FB_HardwareFFOutput;
+    // The beam-parameter arbiter this device requests beam conditions from. Application-owned and shared between devices; declare it once and point every device struct at it.
+    fbArbiter: FB_Arbiter;
+    // Requested state. It is expected this will be written to during one cycle, so don't continually apply a value here in the PLC code.
+    {attribute 'pytmc' := '
+      pv: STATE:SET
+      io: io
+    '}
+    eStateSet: E_EpicsInOut;
+    // Reported state, read back by EPICS.
+    {attribute 'pytmc' := '
+      pv: STATE:GET
+      io: i
+    '}
+    eStateGet: E_EpicsInOut;
+END_STRUCT
+END_TYPE
+]]></Declaration>
+  </DUT>
+</TcPlcObject>

@@ -5,33 +5,23 @@
 (*
     An example and usable drop-in instance for a 1D pmps state device with just an IN and an OUT state.
     Note that the outward-facing API is nearly identical to the non-PMPS version
+
+    The block's complete interface - the motion stage, the IN/OUT position
+    states, the STATE:SET/STATE:GET enums and the PMPS helper references
+    (fbFFHWO, fbArbiter) - lives in a single VAR_IN_OUT struct,
+    ST_PositionStatePMPS1D_Interface. Callers wire one terminal instead of a
+    growing list of them, and can pass the whole interface around as one unit.
+    The helper references still point at application-owned instances shared
+    between devices; passing the struct by reference does not copy them.
+
+    History:
+        taio-generic-0, 2026-12-01: consolidated the five separate VAR_IN_OUT
+            terminals and the eStateSet/eStateGet variables into a single
+            ST_PositionStatePMPS1D_Interface VAR_IN_OUT (audit finding 1340).
 *)
 VAR_IN_OUT
-    // Include a stage that can be passed into the FB
-    stMotionStage: ST_MotionStage;
-    // Simplify the interface, the user just needs to construct and pass in and out position states
-    stIn: ST_PositionState;
-    stOut: ST_PositionState;
-    // Include PMPS output helpers
-    fbFFHWO: FB_HardwareFFOutput;
-    fbArbiter: FB_Arbiter;
-END_VAR
-VAR_INPUT
-    // Define an ENUM for EPICS to use to set a new value. It is expected this will be written to during one cycle, so don't continually apply a value here in the PLC code.
-    // It is exposed as an input so we can test it using the PLC.
-    {attribute 'pytmc' := '
-      pv: STATE:SET
-      io: io
-    '}
-    eStateSet: E_EpicsInOut;
-END_VAR
-VAR_OUTPUT
-    // Define an ENUM for EPICS to use to report the new value.
-    {attribute 'pytmc' := '
-      pv: STATE:GET
-      io: i
-    '}
-    eStateGet: E_EpicsInOut;
+    // The complete device interface: command, status and PMPS helper references, in one struct.
+    stInterface: ST_PositionStatePMPS1D_Interface;
 END_VAR
 VAR
     // Include the standard fb with blank pv pragma
@@ -44,33 +34,33 @@ END_VAR
     <Implementation>
       <ST><![CDATA[
 // Optional: default state names
-IF stIn.sName = '' THEN
-    stIn.sName := 'IN';
+IF stInterface.stIn.sName = '' THEN
+    stInterface.stIn.sName := 'IN';
 END_IF
-IF stOut.sName = '' THEN
-    stOut.sName := 'OUT';
+IF stInterface.stOut.sName = '' THEN
+    stInterface.stOut.sName := 'OUT';
 END_IF
 
 // Assemble the states array, matching the enum values
-astPositionState[E_EpicsInOut.OUT] := stOut;
-astPositionState[E_EpicsInOut.IN] := stIn;
+astPositionState[E_EpicsInOut.OUT] := stInterface.stOut;
+astPositionState[E_EpicsInOut.IN] := stInterface.stIn;
 
 // Call the main function block, passing our motors, states, and an enable
 fbPositionStatePMPS1D(
-    fbFFHWO:=fbFFHWO,
-    fbArbiter:=fbArbiter,
-    stMotionStage:=stMotionStage,
+    fbFFHWO:=stInterface.fbFFHWO,
+    fbArbiter:=stInterface.fbArbiter,
+    stMotionStage:=stInterface.stMotionStage,
     astPositionState:=astPositionState,
-    eEnumSet:=eStateSet,
-    eEnumGet:=eStateGet,
+    eEnumSet:=stInterface.eStateSet,
+    eEnumGet:=stInterface.eStateGet,
     bEnableMotion:=TRUE,
     bEnableBeamParams:=TRUE,
     bEnablePositionLimits:=TRUE,
 );
 
-// Send updates made on the array back to the inputs (VAR_IN_OUT) for maximum clarity
-stOut := astPositionState[E_EpicsInOut.OUT];
-stIn := astPositionState[E_EpicsInOut.IN];]]></ST>
+// Send updates made on the array back to the interface (VAR_IN_OUT) for maximum clarity
+stInterface.stOut := astPositionState[E_EpicsInOut.OUT];
+stInterface.stIn := astPositionState[E_EpicsInOut.IN];]]></ST>
     </Implementation>
   </POU>
 </TcPlcObject>

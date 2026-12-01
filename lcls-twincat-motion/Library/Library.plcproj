@@ -179,6 +179,9 @@
     <Compile Include="DUTs\ST_PositionState.TcDUT">
       <SubType>Code</SubType>
     </Compile>
+    <Compile Include="DUTs\ST_PositionStatePMPS1D_Interface.TcDUT">
+      <SubType>Code</SubType>
+    </Compile>
     <Compile Include="DUTs\ST_StateEpicsToPlc.TcDUT">
       <SubType>Code</SubType>
     </Compile>
